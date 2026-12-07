@@ -231,9 +231,9 @@ test('updater version comparison, GitHub repo parser & extension name detector w
     assert.equal(compareVersions('1.2.0', '1.1.0'), 1);
     assert.equal(compareVersions('1.2.0', '1.2.0'), 0);
     assert.equal(compareVersions('1.2.0', '1.3.0'), -1);
-    assert.deepEqual(parseGitHubRepo('https://github.com/kwer615/douluo-gal-engine'), {
+    assert.deepEqual(parseGitHubRepo('https://github.com/kwer615/st-gal-engine'), {
         owner: 'kwer615',
-        repo: 'douluo-gal-engine',
+        repo: 'st-gal-engine',
     });
     assert.equal(
         detectExtensionNameFromUrl('http://127.0.0.1:8000/scripts/extensions/third-party/douluo-gal-engine/index.js'),

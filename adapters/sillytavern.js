@@ -98,7 +98,7 @@ export async function mountSillyTavernExtension({ baseUrl }) {
     // 1) Load local manifest & built-in structured catalog
     const manifest = (await readLocalManifest(baseUrl)) || {
         version: '1.2.0',
-        homePage: 'https://github.com/kwer615/douluo-gal-engine',
+        homePage: 'https://github.com/kwer615/st-gal-engine',
     };
     const extensionName = detectExtensionNameFromUrl(baseUrl, `third-party/${EXTENSION_ID}`);
 
