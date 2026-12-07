@@ -88,7 +88,7 @@ export class AssetMatcher {
         this.customBaseUrl = String(options.customBaseUrl || '').trim();
         this.packMeta = {
             id: options.packId || 'douluo',
-            name: options.packName || '斗罗纪元（内置图包）',
+            name: options.packName || '斗罗纪元',
         };
         this.setCatalog(catalog, this.packMeta);
     }

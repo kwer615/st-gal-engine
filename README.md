@@ -1,63 +1,57 @@
-# 斗罗 Gal 导演引擎 (`douluo-gal-engine`)
+# Gal 导演引擎
 
-独立、零酒馆助手依赖的 SillyTavern 第三方扩展插件 + 可脱离酒馆独立运行的 Galgame 舞台内核。
+独立、零酒馆助手依赖的 SillyTavern Galgame 舞台扩展，核心引擎与宿主解耦，支持多图包热加载与跨分组立绘识别。
 
-## 核心特点
+## 功能
 
-1. **零酒馆助手依赖、随时脱离酒馆**：
-   - 全部核心逻辑（协议解析、七维图库匹配、状态机、衣橱记忆、液态毛玻璃渲染器）均位于 `core/`，不依赖 Tavern Helper / JS-Slash-Runner / jQuery。
-   - 仅 `adapters/sillytavern.js`（约 300 行）负责通过官方 `SillyTavern.getContext()` 对接酒馆。未来脱离酒馆时，只需把 `core/` + `data/catalog.json` + `style.css` 整包带走，直接接入自建 Web / Electron / Tauri 前端即可（见 [`preview.html`](preview.html)）。
-2. **1,105 张立绘七维预分类 + 312 张背景四维预分类（严格零盲猜）**：
-   - 所有立绘预先结构化归档至 [`data/catalog.json`](data/catalog.json)（可读总表见 [`data/catalog-summary.md`](data/catalog-summary.md)），按 **纪元 / 成长阶段(5档) / 服装(9档) / 情绪(11档) / 景别(3档) / 朝向(3档) / 画风(2档)** 建立确定性索引。
-   - 不做盲目模糊猜人、不跨纪元乱切背景；站位朝向自动朝内（左侧朝左或右侧朝右时自动镜像对望）。
-3. **支持导演换装 + 手动衣橱锁装**：
-   - AI 输出 `[换装:小舞|装=礼服|阶=青年]` 后自动记忆并持续生效。
-   - 右上角衣橱图标支持实时浏览当前登场角色的全部服装/阶段/差分并手动锁定，点「恢复自动」即可交还导演控制。
-4. **主角立绘默认关闭，可随时手动开关**：
-   - `showProtagonistSprite` 默认 `false`。即使 AI 发出了主角 `[登场]` 指令也会静默缓冲在后台；点击右上角第一个人物图标即可零延迟显示/隐藏主角，无需重 roll。
-5. **清透液态毛玻璃 + 极简纯图标顶栏**：
-   - 暗色 / 亮色自适应清透毛玻璃对话框，右上角全部使用极简 SVG 图标，无花哨堆砌，GPU 变换不掉帧。
+1. **平台无关内核**
+   - 协议解析、立绘/背景匹配、状态机、衣橱记忆与液态毛玻璃舞台均位于 `core/`，零 Tavern Helper / JS-Slash-Runner / jQuery 依赖。
+   - `adapters/sillytavern.js` 仅通过 `SillyTavern.getContext()` 接入酒馆；脱离酒馆时可直接携带 `core/`、`style.css` 与图包 JSON 接入独立前端（见 [`preview.html`](preview.html)）。
+2. **结构化图包与跨分组识别**
+   - 默认内置斗罗图包（1,105 张立绘 / 312 张背景，索引见 [`data/catalog.json`](data/catalog.json) 与 [`data/catalog-summary.md`](data/catalog-summary.md)），同时支持在舞台设置页通过外部 JSON 地址热切换任意题材图包。
+   - 立绘按 **分组 / 成长阶段 / 服装 / 情绪 / 景别 / 朝向 / 画风** 七维匹配，默认全分组互通（跨时代角色可直接识别），左/右站位自动朝内镜像。
+3. **导演换装与衣橱抽屉**
+   - 支持 `[背景]` `[登场]` `[表情]` `[换装]` `[退场]` `[清场]` `[镜效]` 指令；换装跨回合持久记忆。
+   - 舞台右上角纯图标栏内置衣橱、场景与 `⚙` 设置抽屉，支持手动换装、切背景、加载外部图包与切换明暗毛玻璃主题。
+4. **主角立绘开关**
+   - 主角立绘默认关闭，点击右上角图标或在设置页中随时显隐，无需重 roll。
 
 ## 目录结构
 
 ```text
-extensions/douluo-gal-engine/
-├── manifest.json              # SillyTavern 官方扩展清单
-├── index.js                   # 酒馆扩展入口
-├── style.css                  # 独立 .dge-* 液态毛玻璃样式
-├── preview.html               # 脱离酒馆独立预览台
-├── core/                      # 100% 平台无关内核（未来直接带走）
-│   ├── protocol.js            # 方案 A 中文导演标签解析与剥离
-│   ├── matcher.js             # 七维立绘 / 四维背景确定性匹配器
-│   ├── state.js               # 舞台状态机、换装记忆、主角显隐缓冲
-│   └── renderer.js            # 液态毛玻璃舞台 + 衣橱抽屉渲染器
+.
+├── manifest.json              # SillyTavern 扩展清单
+├── index.js                   # 扩展入口
+├── style.css                  # 液态毛玻璃舞台样式
+├── preview.html               # 独立预览页
+├── core/
+│   ├── protocol.js            # 中文导演指令解析与剥离
+│   ├── matcher.js             # 多图包立绘 / 背景匹配器
+│   ├── state.js               # 舞台状态机与衣橱记忆
+│   └── renderer.js            # 舞台、衣橱、场景与设置渲染器
 ├── adapters/
-│   └── sillytavern.js         # SillyTavern 薄适配层（仅用 getContext）
+│   └── sillytavern.js         # SillyTavern 适配层
 ├── data/
-│   ├── catalog.json           # 1,105 张立绘 + 312 张背景结构化分类库
-│   └── catalog-summary.md     # 人类可读分类总表
+│   ├── catalog.json           # 默认图包索引
+│   └── catalog-summary.md     # 图包分类总表
 ├── prompts/
-│   └── director-protocol.md   # 可直接贴入世界书/预设的导演指令规范
+│   └── director-protocol.md   # 导演指令规范
 ├── scripts/
-│   └── build-catalog.mjs      # 从图库清单重新生成 catalog.json
+│   └── build-catalog.mjs      # 图包索引构建脚本
 └── tests/
-    └── engine.test.mjs        # 自动化回归测试套件
+    └── engine.test.mjs        # 自动化测试
 ```
 
-## 上传到 GitHub 并在酒馆一键安装
+## 安装
 
-1. 在 GitHub 新建仓库（例如 `https://github.com/kwer615/douluo-gal-engine`）。
-2. 将 `extensions/douluo-gal-engine/` 目录内全部文件推送到该仓库根目录（确保 `manifest.json` 在仓库根目录）。
-3. 打开 SillyTavern → 顶部 **Extensions（扩展）** → **Install extension（安装扩展）** → 粘贴你的 GitHub 仓库地址并确认。
-4. 将 [`prompts/director-protocol.md`](prompts/director-protocol.md) 中的 `<gal_director_protocol>` 放进角色卡世界书或系统预设即可开始使用。
+1. 打开 SillyTavern → 顶部 **Extensions（扩展）** → **Install extension（安装扩展）**。
+2. 粘贴本仓库 Git 地址并安装，完成后刷新浏览器页面。
+3. 扩展默认会自动注入导演指令（如当前预设已内置 `<gal_director_protocol>` 则自动防重复）；如需手动放进世界书或预设，可直接复制 [`prompts/director-protocol.md`](prompts/director-protocol.md)。
 
-## 本地预览与测试
+## 测试与本地预览
 
 ```bash
-# 运行自动化测试（Node 20+）
-node --test extensions/douluo-gal-engine/tests/engine.test.mjs
-
-# 脱离酒馆本地浏览器预览（在仓库根目录起任意静态服务）
-npx http-server extensions/douluo-gal-engine -p 8765
-# 然后浏览器打开 http://127.0.0.1:8765/preview.html
+node --test tests/engine.test.mjs
+npx http-server . -p 8765
+# 打开 http://127.0.0.1:8765/preview.html
 ```

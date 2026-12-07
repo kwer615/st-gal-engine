@@ -110,7 +110,7 @@ export async function mountSillyTavernAdapter() {
 
     const matcher = new AssetMatcher(builtinCatalog, {
         packId: 'douluo',
-        packName: '斗罗纪元（内置图包）',
+        packName: '斗罗纪元',
         customBaseUrl: settings.customBaseUrl,
     });
     const state = new GalStageState(matcher, settings);
@@ -123,7 +123,7 @@ export async function mountSillyTavernAdapter() {
             if (!json || typeof json !== 'object' || (!json.sprites && !json.backgrounds)) {
                 return { ok: false, error: 'JSON 缺少 sprites 或 backgrounds 字段' };
             }
-            const name = json.packName || json.name || '外部通用图包';
+            const name = json.packName || json.name || '外部图包';
             matcher.setCatalog(json, { id: json.packId || 'external', name });
             settings.externalPackUrl = url;
             settings.era = 'auto';
@@ -137,7 +137,7 @@ export async function mountSillyTavernAdapter() {
     };
 
     const resetBuiltinPack = async () => {
-        matcher.setCatalog(builtinCatalog, { id: 'douluo', name: '斗罗纪元（内置图包）' });
+        matcher.setCatalog(builtinCatalog, { id: 'douluo', name: '斗罗纪元' });
         settings.externalPackUrl = '';
         saveSettings();
         replayFromCurrentChat();
@@ -186,7 +186,7 @@ export async function mountSillyTavernAdapter() {
     launcherBtn.type = 'button';
     launcherBtn.id = 'dge-launcher-btn';
     launcherBtn.className = 'dge-launcher-btn';
-    launcherBtn.title = '打开 / 收起斗罗 Gal 舞台';
+    launcherBtn.title = '打开 Gal 舞台';
     launcherBtn.innerHTML = LAUNCHER_ICON;
     document.body.appendChild(launcherBtn);
     cleanups.push(() => launcherBtn.remove());
@@ -375,14 +375,13 @@ export async function mountSillyTavernAdapter() {
         panelRoot.className = 'inline-drawer';
         panelRoot.innerHTML = `
             <div class="inline-drawer-toggle inline-drawer-header">
-                <b>Gal 导演引擎 · 多图包通用版</b>
+                <b>Gal 导演引擎</b>
                 <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
             </div>
             <div class="inline-drawer-content">
                 <div class="dge-st-settings">
-                    <label class="dge-st-row"><span>启用 Gal 舞台引擎</span><input type="checkbox" data-setting="enabled" /></label>
+                    <label class="dge-st-row"><span>启用 Gal 舞台</span><input type="checkbox" data-setting="enabled" /></label>
                     <button type="button" class="menu_button dge-st-open-btn" data-action="open-stage">打开 Gal 舞台</button>
-                    <div class="dge-st-hint">主角立绘、换装、多图包、跨时代分组与毛玻璃设置，均已收纳至 Gal 舞台右上角 ⚙ 设置页中。</div>
                 </div>
             </div>
         `;

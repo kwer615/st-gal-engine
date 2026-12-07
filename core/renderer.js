@@ -541,7 +541,7 @@ export class GalStageRenderer {
 
         this.els.drawerBody.innerHTML = `
             <div class="dge-drawer-note">
-                主角立绘：<strong>${protagStatus}</strong> · 跨时代/全图包立绘均可识别；手动换装后自动锁定，点「恢复自动」交还指令控制。
+                主角立绘：<strong>${protagStatus}</strong>
             </div>
             ${cardsHtml}
         `;
@@ -555,91 +555,76 @@ export class GalStageRenderer {
             D2: 'D2 · 绝世唐门',
             D3: 'D3 · 龙王传说',
             D4: 'D4 · 终极斗罗',
-            ai: 'AI 扩展池',
+            ai: 'AI 扩展',
         };
         const scopeOpts = [
-            `<option value="auto" ${snap.era === 'auto' ? 'selected' : ''}>自动（全时代 / 全分组互通）</option>`,
+            `<option value="auto" ${snap.era === 'auto' ? 'selected' : ''}>自动</option>`,
             ...scopes.map((sc) => `<option value="${escapeHtml(sc)}" ${snap.era === sc ? 'selected' : ''}>${escapeHtml(scopeLabelMap[sc] || sc)}</option>`),
         ].join('');
 
         const stats = this.matcher.catalog?.stats || {};
-        const packSummary = `${this.matcher.packMeta?.name || '内置图包'}${stats.totalSprites ? ` · ${stats.totalSprites}立绘 / ${stats.totalBackgrounds || 0}背景` : ''}`;
+        const packSummary = `${this.matcher.packMeta?.name || '默认图包'}${stats.totalSprites ? ` · ${stats.totalSprites} 立绘 / ${stats.totalBackgrounds || 0} 背景` : ''}`;
         const presetAlreadyHasProtocol = Boolean(this.hooks.isProtocolProvidedByPreset?.());
 
         this.els.drawerBody.innerHTML = `
             <div class="dge-settings-group">
-                <div class="dge-settings-title">画面与显示</div>
+                <div class="dge-settings-title">显示</div>
                 <label class="dge-setting-item">
-                    <div>
-                        <strong>显示主角立绘</strong>
-                        <small>默认关闭，开启后实时显示主角槽位</small>
-                    </div>
+                    <div><strong>显示主角立绘</strong></div>
                     <input type="checkbox" data-gal-setting="showProtagonistSprite" ${st.showProtagonistSprite ? 'checked' : ''} />
                 </label>
                 <label class="dge-setting-item">
-                    <div>
-                        <strong>毛玻璃主题</strong>
-                        <small>适配明暗背景，保持清透质感</small>
-                    </div>
+                    <div><strong>毛玻璃主题</strong></div>
                     <select class="dge-select" data-gal-setting="theme">
-                        <option value="dark" ${st.theme !== 'light' ? 'selected' : ''}>暗色清透</option>
-                        <option value="light" ${st.theme === 'light' ? 'selected' : ''}>亮色清透</option>
+                        <option value="dark" ${st.theme !== 'light' ? 'selected' : ''}>暗色</option>
+                        <option value="light" ${st.theme === 'light' ? 'selected' : ''}>亮色</option>
                     </select>
                 </label>
                 <label class="dge-setting-item">
-                    <div>
-                        <strong>立绘画风偏好</strong>
-                        <small>同角色含多画风时优先选取</small>
-                    </div>
+                    <div><strong>画风偏好</strong></div>
                     <select class="dge-select" data-gal-setting="artStyle">
                         <option value="auto" ${!st.artStyle || st.artStyle === 'auto' ? 'selected' : ''}>自动</option>
-                        <option value="standard" ${st.artStyle === 'standard' ? 'selected' : ''}>原版优先</option>
-                        <option value="comic" ${st.artStyle === 'comic' ? 'selected' : ''}>漫画风优先</option>
+                        <option value="standard" ${st.artStyle === 'standard' ? 'selected' : ''}>原版</option>
+                        <option value="comic" ${st.artStyle === 'comic' ? 'selected' : ''}>漫画</option>
                     </select>
                 </label>
             </div>
 
             <div class="dge-settings-group">
-                <div class="dge-settings-title">多图包与跨分组识别</div>
+                <div class="dge-settings-title">图包</div>
                 <div class="dge-pack-badge">${escapeHtml(packSummary)}</div>
                 <label class="dge-setting-item">
-                    <div>
-                        <strong>同角色优先分组</strong>
-                        <small>仅作同名参考，绝不屏蔽跨时代人物</small>
-                    </div>
+                    <div><strong>优先分组</strong></div>
                     <select class="dge-select" data-gal-setting="era">${scopeOpts}</select>
                 </label>
                 <div class="dge-pack-loader">
-                    <input type="text" class="dge-pack-input" data-pack-url-input placeholder="外部通用图包 JSON URL（扩展非斗罗题材）" value="${escapeHtml(st.externalPackUrl || '')}" />
+                    <input type="text" class="dge-pack-input" data-pack-url-input placeholder="外部图包 JSON 地址" value="${escapeHtml(st.externalPackUrl || '')}" />
                     <div class="dge-pack-actions">
                         <button type="button" class="dge-btn-sm" data-action="load-external-pack">加载图包</button>
-                        ${st.externalPackUrl ? `<button type="button" class="dge-btn-sm dge-btn-ghost" data-action="reset-builtin-pack">恢复内置</button>` : ''}
+                        ${st.externalPackUrl ? `<button type="button" class="dge-btn-sm dge-btn-ghost" data-action="reset-builtin-pack">恢复默认</button>` : ''}
                     </div>
                     ${this._packStatusMsg ? `<div class="dge-pack-status">${escapeHtml(this._packStatusMsg)}</div>` : ''}
                 </div>
             </div>
 
             <div class="dge-settings-group">
-                <div class="dge-settings-title">协议与聊天区</div>
+                <div class="dge-settings-title">协议</div>
                 <label class="dge-setting-item">
                     <div>
-                        <strong>自动注入导演协议</strong>
-                        <small>${presetAlreadyHasProtocol ? '检测到当前预设已内置协议，已自动防重复' : '非 v3.0 预设或任意卡时自动生效'}</small>
+                        <strong>自动注入导演指令</strong>
+                        ${presetAlreadyHasProtocol ? '<small>当前预设已内置</small>' : ''}
                     </div>
                     <input type="checkbox" data-gal-setting="autoInjectPrompt" ${st.autoInjectPrompt !== false ? 'checked' : ''} />
                 </label>
                 <label class="dge-setting-item">
-                    <div>
-                        <strong>聊天区隐藏指令标签</strong>
-                        <small>在原聊天楼层中隐藏 [背景]/[登场] 标签</small>
-                    </div>
+                    <div><strong>聊天区隐藏指令</strong></div>
                     <input type="checkbox" data-gal-setting="hideDirectorTagsInChat" ${st.hideDirectorTagsInChat !== false ? 'checked' : ''} />
                 </label>
             </div>
 
             <div class="dge-settings-footer">
-                <button type="button" class="dge-btn-sm" data-action="reload-stage">重载舞台状态</button>
-                <button type="button" class="dge-btn-sm dge-btn-ghost" data-action="reload-page">刷新当前页面</button>
+                <button type="button" class="dge-btn-sm" data-action="reload-stage">重载舞台</button>
+                <button type="button" class="dge-btn-sm dge-btn-ghost" data-action="reload-page">刷新页面</button>
             </div>
         `;
     }
