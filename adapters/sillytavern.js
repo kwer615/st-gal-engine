@@ -19,24 +19,24 @@ const DEFAULT_EXT_SETTINGS = {
     enabled: true,
     autoInjectPrompt: true,
     autoOpenOnDirectorTag: true,
-    era: 'D1',
+    era: 'auto',
     theme: 'dark',
     showProtagonistSprite: false,
     artStyle: 'auto',
     allowNpcFallback: false,
     hideDirectorTagsInChat: true,
     customBaseUrl: '',
+    externalPackUrl: '',
     extraProtagonistAliases: '',
 };
 
-function buildDirectorPromptText(era) {
+function buildDirectorPromptText() {
     return `<gal_director_protocol>
 你在撰写正常叙事与对话时，只需在场景切换、角色出场、神情变化或换装的瞬间，于对应段落前插入一行极简中文导演指令（方括号单独成行），正文照常抒写，绝不向读者解释指令。
-当前默认纪元：${era || 'D1'}。
 
 可用指令：
 1. [背景: 地点名, 时段] — 仅在真实转换场景或时段变化时输出；时段从 清晨/日间/黄昏/夜晚/雨雪/微光 中选。
-2. [登场: 角色名, 槽位, 服装, 表情, 阶段] — 槽位用 左/中/右（最多同时 3 人，同槽新角色会自然顶替）；后三项可省略，按已换服装继承。
+2. [登场: 角色名, 槽位, 服装, 表情, 阶段] — 槽位用 左/中/右（最多同时 3 人，同槽新角色会自然顶替）；后三项可省略，按已换服装继承；跨时代/跨分组角色照常直接写原名登场。
 3. [表情: 角色名, 表情] — 仅切换当前场上角色神情（微笑/平静/开心/害羞/生气/委屈/惊讶/认真/战斗/得意/深情）。
 4. [换装: 角色名, 服装, 阶段] — 角色更换装束时输出（常服/校服/礼服/古风/军装/战斗/神装/正装/暗黑，或具体形态名如 外院新生绿校服/海神神装），换装后跨回合保持直至再次换装。
 5. [退场: 角色名] / [清场] — 角色离场或过场切黑时使用。
@@ -47,6 +47,30 @@ function buildDirectorPromptText(era) {
 - 禁止使用英文文件名或图片路径；路人甲/无名杂兵不要发 [登场]。
 - 主角正常可用 [登场] 标注，前端默认隐藏主角立绘并由玩家自行决定是否开启。
 </gal_director_protocol>`;
+}
+
+function isProtocolActiveInPreset(ctx) {
+    try {
+        const prompts = ctx?.chatCompletionSettings?.prompts;
+        const orders = ctx?.chatCompletionSettings?.prompt_order;
+        if (!Array.isArray(prompts)) return false;
+        const enabledIds = new Set();
+        if (Array.isArray(orders)) {
+            for (const group of orders) {
+                for (const item of group?.order || []) {
+                    if (item?.enabled && item?.identifier) enabledIds.add(item.identifier);
+                }
+            }
+        }
+        return prompts.some((p) => {
+            if (!p || typeof p.content !== 'string') return false;
+            if (!p.content.includes('<gal_director_protocol>')) return false;
+            if (enabledIds.size > 0 && p.identifier) return enabledIds.has(p.identifier);
+            return p.enabled !== false;
+        });
+    } catch {
+        return false;
+    }
 }
 
 const LAUNCHER_ICON = `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="3"/><circle cx="9" cy="10" r="2"/><path d="M21 16l-5-5-4 4-2-2-6 5"/></svg>`;
@@ -74,7 +98,7 @@ export async function mountSillyTavernAdapter() {
         return null;
     }
 
-    const catalog = await loadCatalogJson();
+    const builtinCatalog = await loadCatalogJson();
 
     // Initialize namespaced extension settings cleanly
     ctx.extensionSettings = ctx.extensionSettings || {};
@@ -84,10 +108,40 @@ export async function mountSillyTavernAdapter() {
     };
     const settings = ctx.extensionSettings[EXTENSION_ID];
 
-    const matcher = new AssetMatcher(catalog, {
+    const matcher = new AssetMatcher(builtinCatalog, {
+        packId: 'douluo',
+        packName: '斗罗纪元（内置图包）',
         customBaseUrl: settings.customBaseUrl,
     });
     const state = new GalStageState(matcher, settings);
+
+    const loadExternalPackByUrl = async (url) => {
+        try {
+            const res = await fetch(url);
+            if (!res.ok) return { ok: false, error: `HTTP ${res.status}` };
+            const json = await res.json();
+            if (!json || typeof json !== 'object' || (!json.sprites && !json.backgrounds)) {
+                return { ok: false, error: 'JSON 缺少 sprites 或 backgrounds 字段' };
+            }
+            const name = json.packName || json.name || '外部通用图包';
+            matcher.setCatalog(json, { id: json.packId || 'external', name });
+            settings.externalPackUrl = url;
+            settings.era = 'auto';
+            state.updateSettings({ era: 'auto' });
+            saveSettings();
+            replayFromCurrentChat();
+            return { ok: true, name };
+        } catch (err) {
+            return { ok: false, error: err?.message || '网络错误' };
+        }
+    };
+
+    const resetBuiltinPack = async () => {
+        matcher.setCatalog(builtinCatalog, { id: 'douluo', name: '斗罗纪元（内置图包）' });
+        settings.externalPackUrl = '';
+        saveSettings();
+        replayFromCurrentChat();
+    };
 
     const syncProtagonistNames = () => {
         const curCtx = getStContext() || ctx;
@@ -102,8 +156,9 @@ export async function mountSillyTavernAdapter() {
     const syncDirectorPromptInjection = () => {
         const curCtx = getStContext() || ctx;
         if (typeof curCtx?.setExtensionPrompt !== 'function') return;
-        const promptValue = (settings.enabled && settings.autoInjectPrompt)
-            ? buildDirectorPromptText(state.era || settings.era || 'D1')
+        const providedByPreset = isProtocolActiveInPreset(curCtx);
+        const promptValue = (settings.enabled && settings.autoInjectPrompt && !providedByPreset)
+            ? buildDirectorPromptText()
             : '';
         // extension_prompt_types.IN_CHAT = 1, depth = 1, scan = false, extension_prompt_roles.SYSTEM = 0
         try {
@@ -163,6 +218,26 @@ export async function mountSillyTavernAdapter() {
             syncDirectorPromptInjection();
             saveSettings();
             syncSettingsPanel();
+            if (patch.hideDirectorTagsInChat !== undefined) {
+                cleanVisibleChatTags();
+            }
+            if (patch.era !== undefined || patch.artStyle !== undefined) {
+                replayFromCurrentChat();
+            }
+        },
+        onLoadPackUrl(url) {
+            return loadExternalPackByUrl(url);
+        },
+        onResetBuiltinPack() {
+            return resetBuiltinPack();
+        },
+        onReloadStage() {
+            syncDirectorPromptInjection();
+            replayFromCurrentChat();
+            renderer.render();
+        },
+        isProtocolProvidedByPreset() {
+            return isProtocolActiveInPreset(getStContext() || ctx);
         },
         onClose() {
             setOpen(false);
@@ -179,6 +254,10 @@ export async function mountSillyTavernAdapter() {
         },
     });
     cleanups.push(() => renderer.destroy());
+
+    if (settings.externalPackUrl) {
+        loadExternalPackByUrl(settings.externalPackUrl).catch(() => {});
+    }
 
     // 4) Non-destructive visual tag stripper for ST #chat display
     const cleanVisibleChatTags = () => {
@@ -280,21 +359,13 @@ export async function mountSillyTavernAdapter() {
     bindStEvent(ev.GENERATION_ENDED, scheduleSync);
     bindStEvent(ev.STREAM_TOKEN_RECEIVED, onStreamToken);
 
-    // 7) Mount collapsible settings panel into SillyTavern Extensions Drawer
+    // 7) Mount slim 2-item settings entry into SillyTavern Extensions Drawer
+    //    (All player-facing settings live inside the Gal Stage's own frosted-glass ⚙ Settings drawer)
     let panelRoot = null;
     const syncSettingsPanel = () => {
         if (!panelRoot) return;
-        const byName = (n) => panelRoot.querySelector(`[data-setting="${n}"]`);
-        if (byName('enabled')) byName('enabled').checked = Boolean(settings.enabled);
-        if (byName('autoInjectPrompt')) byName('autoInjectPrompt').checked = Boolean(settings.autoInjectPrompt);
-        if (byName('showProtagonistSprite')) byName('showProtagonistSprite').checked = Boolean(settings.showProtagonistSprite);
-        if (byName('hideDirectorTagsInChat')) byName('hideDirectorTagsInChat').checked = Boolean(settings.hideDirectorTagsInChat);
-        if (byName('allowNpcFallback')) byName('allowNpcFallback').checked = Boolean(settings.allowNpcFallback);
-        if (byName('era')) byName('era').value = settings.era || 'D1';
-        if (byName('theme')) byName('theme').value = settings.theme || 'dark';
-        if (byName('artStyle')) byName('artStyle').value = settings.artStyle || 'auto';
-        if (byName('customBaseUrl')) byName('customBaseUrl').value = settings.customBaseUrl || '';
-        if (byName('extraProtagonistAliases')) byName('extraProtagonistAliases').value = settings.extraProtagonistAliases || '';
+        const enabledInput = panelRoot.querySelector('[data-setting="enabled"]');
+        if (enabledInput) enabledInput.checked = Boolean(settings.enabled);
     };
 
     const settingsHost = document.getElementById('extensions_settings2') || document.getElementById('extensions_settings');
@@ -304,42 +375,14 @@ export async function mountSillyTavernAdapter() {
         panelRoot.className = 'inline-drawer';
         panelRoot.innerHTML = `
             <div class="inline-drawer-toggle inline-drawer-header">
-                <b>斗罗 Gal 导演引擎 (Douluo Gal Engine)</b>
+                <b>Gal 导演引擎 · 多图包通用版</b>
                 <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
             </div>
             <div class="inline-drawer-content">
                 <div class="dge-st-settings">
-                    <label class="dge-st-row"><span>启用引擎</span><input type="checkbox" data-setting="enabled" /></label>
-                    <label class="dge-st-row"><span>自动注入 Gal 导演协议（免改世界书）</span><input type="checkbox" data-setting="autoInjectPrompt" /></label>
-                    <label class="dge-st-row"><span>显示主角立绘（默认关闭）</span><input type="checkbox" data-setting="showProtagonistSprite" /></label>
-                    <label class="dge-st-row"><span>聊天区隐藏导演指令标签</span><input type="checkbox" data-setting="hideDirectorTagsInChat" /></label>
-                    <label class="dge-st-row"><span>未知路人回退通用NPC剪影</span><input type="checkbox" data-setting="allowNpcFallback" /></label>
-                    <label class="dge-st-row"><span>默认纪元</span>
-                        <select data-setting="era">
-                            <option value="D1">D1 · 斗罗大陆</option>
-                            <option value="D2">D2 · 绝世唐门</option>
-                            <option value="D3">D3 · 龙王传说</option>
-                            <option value="D4">D4 · 终极斗罗</option>
-                        </select>
-                    </label>
-                    <label class="dge-st-row"><span>毛玻璃主题</span>
-                        <select data-setting="theme">
-                            <option value="dark">暗色清透毛玻璃</option>
-                            <option value="light">亮色清透毛玻璃</option>
-                        </select>
-                    </label>
-                    <label class="dge-st-row"><span>画风偏好</span>
-                        <select data-setting="artStyle">
-                            <option value="auto">自动</option>
-                            <option value="standard">标准原版优先</option>
-                            <option value="comic">漫画风优先</option>
-                        </select>
-                    </label>
-                    <label class="dge-st-row"><span>主角额外别名</span><input type="text" data-setting="extraProtagonistAliases" placeholder="逗号分隔" /></label>
-                    <label class="dge-st-row"><span>自定义图库基址</span><input type="text" data-setting="customBaseUrl" placeholder="留空使用默认CDN" /></label>
-                    <div class="dge-st-row">
-                        <button type="button" class="menu_button" data-action="open-stage">打开 Gal 舞台</button>
-                    </div>
+                    <label class="dge-st-row"><span>启用 Gal 舞台引擎</span><input type="checkbox" data-setting="enabled" /></label>
+                    <button type="button" class="menu_button dge-st-open-btn" data-action="open-stage">打开 Gal 舞台</button>
+                    <div class="dge-st-hint">主角立绘、换装、多图包、跨时代分组与毛玻璃设置，均已收纳至 Gal 舞台右上角 ⚙ 设置页中。</div>
                 </div>
             </div>
         `;
@@ -353,7 +396,6 @@ export async function mountSillyTavernAdapter() {
             const key = el.dataset.setting;
             settings[key] = el.type === 'checkbox' ? el.checked : el.value;
             state.updateSettings(settings);
-            syncProtagonistNames();
             syncDirectorPromptInjection();
             saveSettings();
             launcherBtn.style.display = settings.enabled ? 'inline-flex' : 'none';

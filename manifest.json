@@ -1,10 +1,10 @@
 {
-  "display_name": "斗罗 Gal 导演引擎 (Douluo Gal Engine)",
+  "display_name": "Gal 导演引擎 · 通用多图包版 (内置斗罗图包)",
   "loading_order": 50,
   "js": "index.js",
   "css": "style.css",
   "author": "kwer615",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "homePage": "https://github.com/kwer615/douluo-gal-engine",
   "auto_update": true
 }

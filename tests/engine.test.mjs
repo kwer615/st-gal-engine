@@ -155,6 +155,60 @@ test('state machine enforces protagonist default OFF + live toggle and outfit pe
     assert.ok(afterExprFile?.outfits.includes('礼服'), 'outfit must persist across subsequent expression turns');
 });
 
+test('cross-era character recognition & multi-pack hot-swapping', () => {
+    const matcher = new AssetMatcher(catalog);
+
+    // 1) D1 character (比比东) MUST still resolve when scope preference is D4 or auto
+    const bbdInD4 = matcher.matchSprite({ character: '比比东', era: 'D4', mood: '生气' });
+    assert.equal(bbdInD4.matched, true, 'D1 character brought into D4 must still match');
+    assert.equal(bbdInD4.character, '比比东');
+
+    // 2) D3 character (古月娜) MUST still resolve when scope preference is D1
+    const gynInD1 = matcher.matchSprite({ character: '古月娜', era: 'D1', mood: '微笑' });
+    assert.equal(gynInD1.matched, true, 'D3 character brought into D1 must still match');
+    assert.equal(gynInD1.character, '古月娜');
+
+    // 3) Cross-era outfit on multi-era character (唐三 海神神装 requested while in D1)
+    const tsCross = matcher.matchSprite({ character: '唐三', era: 'D1', outfit: '神装' });
+    assert.equal(tsCross.matched, true);
+    assert.ok(tsCross.entry.outfits.includes('神装'), 'cross-era outfit request must find神装 across scopes');
+
+    // 4) Hot-swap to a completely non-Douluo generic pack
+    const customPack = {
+        packId: 'campus-demo',
+        packName: '原创校园演示图包',
+        cdnBases: ['https://example.com/campus/'],
+        aliases: { '小樱': '林樱' },
+        sprites: {
+            campus: {
+                '林樱': {
+                    name: '林樱',
+                    availableOutfits: ['校服', '常服'],
+                    availableStages: ['少年'],
+                    availablePeriods: ['春季校服'],
+                    entries: [
+                        { file: 'sakura_school.png', path: 'sprites/sakura_school.png', period: '春季校服', ageStage: '少年', outfits: ['校服'], moods: ['微笑'], framing: '半身', facing: 'front', artStyle: 'standard', desc: '微笑' },
+                    ],
+                },
+            },
+        },
+        backgrounds: {
+            common: [
+                { id: 'classroom', file: 'classroom.jpg', path: 'bg/classroom.jpg', era: 'common', space: '室内', location: '教室', timeRaw: '日间', timeBucket: '日间', keywords: ['教室', '学校'], desc: '教室_日间' },
+            ],
+        },
+    };
+    matcher.setCatalog(customPack);
+    assert.equal(matcher.packMeta.id, 'campus-demo');
+    assert.deepEqual(matcher.getScopes(), ['campus']);
+    const campusChar = matcher.matchSprite({ character: '小樱', outfit: '校服' });
+    assert.equal(campusChar.matched, true);
+    assert.equal(campusChar.urls[0], 'https://example.com/campus/sprites/sakura_school.png');
+    const campusBg = matcher.matchBackground({ location: '教室', time: '日间' });
+    assert.equal(campusBg.matched, true);
+    assert.equal(campusBg.urls[0], 'https://example.com/campus/bg/classroom.jpg');
+});
+
 test('facing auto-mirror keeps left/right characters looking inward', () => {
     const matcher = new AssetMatcher(catalog);
     const leftChar = catalog.sprites.D1['小舞'].entries.find((e) => e.facing === 'left');

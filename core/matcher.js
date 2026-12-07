@@ -85,15 +85,37 @@ function cleanCharName(raw) {
 
 export class AssetMatcher {
     constructor(catalog, options = {}) {
+        this.customBaseUrl = String(options.customBaseUrl || '').trim();
+        this.packMeta = {
+            id: options.packId || 'douluo',
+            name: options.packName || '斗罗纪元（内置图包）',
+        };
+        this.setCatalog(catalog, this.packMeta);
+    }
+
+    setCatalog(catalog, packMeta = null) {
         this.catalog = catalog || { sprites: {}, backgrounds: {}, aliases: {}, npcFallbacks: [], cdnBases: [] };
-        this.cdnBases = Array.isArray(options.cdnBases) && options.cdnBases.length
-            ? options.cdnBases.slice()
-            : (this.catalog.cdnBases || [
+        if (packMeta) {
+            this.packMeta = { ...this.packMeta, ...packMeta };
+        } else if (this.catalog.packName || this.catalog.packId) {
+            this.packMeta = {
+                id: this.catalog.packId || this.packMeta.id,
+                name: this.catalog.packName || this.packMeta.name,
+            };
+        }
+        this.cdnBases = Array.isArray(this.catalog.cdnBases) && this.catalog.cdnBases.length
+            ? this.catalog.cdnBases.slice()
+            : [
                 'https://kwer615.github.io/douluo/',
                 'https://raw.githubusercontent.com/kwer615/douluo/main/',
-            ]);
-        this.customBaseUrl = String(options.customBaseUrl || '').trim();
+            ];
         this._charIndex = this._buildCharacterIndex();
+    }
+
+    getScopes() {
+        const spriteScopes = Object.keys(this.catalog.sprites || {}).filter((k) => k !== 'npc');
+        const bgScopes = Object.keys(this.catalog.backgrounds || {}).filter((k) => k !== 'common');
+        return [...new Set([...spriteScopes, ...bgScopes])];
     }
 
     setBaseUrl(url) {
@@ -103,6 +125,9 @@ export class AssetMatcher {
     buildUrls(relPath) {
         const cleanRel = String(relPath || '').replace(/^\/+/, '');
         if (!cleanRel) return [];
+        if (/^https?:\/\//i.test(cleanRel) || cleanRel.startsWith('data:')) {
+            return [cleanRel];
+        }
         const encoded = cleanRel.split('/').map((seg) => encodeURIComponent(seg)).join('/');
         const bases = [];
         if (this.customBaseUrl) {
@@ -119,47 +144,65 @@ export class AssetMatcher {
     _buildCharacterIndex() {
         const byName = new Map();
         const spritesRoot = this.catalog.sprites || {};
-        for (const [era, group] of Object.entries(spritesRoot)) {
+        for (const [scope, group] of Object.entries(spritesRoot)) {
             for (const [charName, record] of Object.entries(group || {})) {
-                if (!byName.has(charName)) byName.set(charName, []);
-                byName.get(charName).push({ era, record });
+                if (!byName.has(charName)) {
+                    byName.set(charName, {
+                        name: charName,
+                        scopes: [],
+                        availableOutfits: new Set(),
+                        availableStages: new Set(),
+                        availablePeriods: new Set(),
+                        entries: [],
+                    });
+                }
+                const merged = byName.get(charName);
+                if (!merged.scopes.includes(scope)) merged.scopes.push(scope);
+                for (const o of record.availableOutfits || []) merged.availableOutfits.add(o);
+                for (const s of record.availableStages || []) merged.availableStages.add(s);
+                for (const p of record.availablePeriods || []) merged.availablePeriods.add(p);
+                for (const ent of record.entries || []) {
+                    merged.entries.push({ ...ent, _scope: scope });
+                }
             }
+        }
+        // Finalize sets to arrays for fast consumption
+        for (const [, merged] of byName.entries()) {
+            merged.availableOutfits = [...merged.availableOutfits];
+            merged.availableStages = [...merged.availableStages];
+            merged.availablePeriods = [...merged.availablePeriods];
         }
         return byName;
     }
 
     /**
-     * Resolve character record strictly without hijacking unrelated characters.
+     * Cross-era / cross-scope unified character lookup (zero era wall).
+     * Any character present in ANY scope of the active pack is recognized immediately.
      */
-    resolveCharacterPool(rawName, preferredEra = 'D1') {
+    resolveCharacterPool(rawName, preferredScope = 'auto') {
         const cleaned = cleanCharName(rawName);
         if (!cleaned) return null;
 
         const aliases = this.catalog.aliases || {};
         const canonical = aliases[cleaned] || cleaned;
-        const candidates = this._charIndex.get(canonical) || this._charIndex.get(cleaned);
-        if (!candidates || !candidates.length) return null;
+        const record = this._charIndex.get(canonical) || this._charIndex.get(cleaned);
+        if (!record || !record.entries.length) return null;
 
-        const eraUpper = String(preferredEra || 'D1').toUpperCase();
-        const exactEra = candidates.find((c) => c.era.toUpperCase() === eraUpper);
-        if (exactEra) return exactEra;
+        const normPref = String(preferredScope || 'auto').trim();
+        const hasPref = normPref && normPref.toLowerCase() !== 'auto';
+        const effectiveEra = hasPref && record.scopes.some((s) => s.toLowerCase() === normPref.toLowerCase())
+            ? normPref
+            : (record.scopes[0] || 'auto');
 
-        // Deterministic era fallback order: preferred -> D1..D4 -> ai
-        const order = ['D1', 'D2', 'D3', 'D4', 'ai'];
-        const sorted = candidates.slice().sort((a, b) => {
-            const ia = order.indexOf(a.era);
-            const ib = order.indexOf(b.era);
-            return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
-        });
-        return sorted[0];
+        return { era: effectiveEra, preferredScope: normPref || 'auto', record };
     }
 
     /**
-     * Deterministic sprite selection with full score breakdown for debug/inspector transparency.
+     * Deterministic cross-scope sprite selection with full score breakdown.
      */
     matchSprite(query = {}) {
-        const era = query.era || 'D1';
-        const pool = this.resolveCharacterPool(query.character, era);
+        const preferredScope = String(query.era || query.scope || 'auto').trim();
+        const pool = this.resolveCharacterPool(query.character, preferredScope);
 
         if (!pool) {
             if (query.allowNpcFallback && Array.isArray(this.catalog.npcFallbacks) && this.catalog.npcFallbacks.length) {
@@ -192,7 +235,7 @@ export class AssetMatcher {
 
         // Exact file override (from user manual picker / wardrobe lock)
         if (query.exactFile) {
-            const direct = entries.find((e) => e.file === query.exactFile);
+            const direct = entries.find((e) => e.file === query.exactFile || e.path === query.exactFile);
             if (direct) {
                 return this._finalizeSpriteResult(pool, direct, query, '手动锁定立绘');
             }
@@ -206,6 +249,8 @@ export class AssetMatcher {
         const prefStyle = query.artStyle || 'auto';
         const prefFraming = query.framing || '';
         const slot = query.slot || 'center';
+        const hasScopeHint = preferredScope && preferredScope.toLowerCase() !== 'auto';
+        const scopeHintLower = preferredScope.toLowerCase();
 
         let best = entries[0];
         let bestScore = -Infinity;
@@ -215,7 +260,13 @@ export class AssetMatcher {
             let score = 0;
             const reasons = [];
 
-            // 1) Outfit / Period match (highest priority so [换装] is always respected!)
+            // 0) Soft scope preference (only a gentle tie-breaker for multi-era characters; never blocks cross-era!)
+            if (hasScopeHint && String(entry._scope || '').toLowerCase() === scopeHintLower) {
+                score += 14;
+                reasons.push(`分组优先:${entry._scope}`);
+            }
+
+            // 1) Outfit / Period match (highest priority so [换装] works even across eras!)
             if (rawOutfit) {
                 if (entry.period.includes(rawOutfit) || entry.desc.includes(rawOutfit)) {
                     score += 130;
@@ -251,7 +302,6 @@ export class AssetMatcher {
                     reasons.push(`情绪标签:${canonMood}`);
                 }
             } else if (entry.moods.includes('微笑') || entry.moods.includes('平静')) {
-                // Default neutral/warm expression when no mood specified
                 score += 10;
             }
 
@@ -264,11 +314,10 @@ export class AssetMatcher {
                     score -= 15;
                 }
             } else if (entry.artStyle === 'standard') {
-                // Slight tie-breaker favoring consistent standard art when 'auto'
                 score += 6;
             }
 
-            // 5) Framing preference (keep visual height consistent on stage)
+            // 5) Framing preference
             if (prefFraming) {
                 if (entry.framing === prefFraming) {
                     score += 25;
@@ -280,7 +329,7 @@ export class AssetMatcher {
                 else if (entry.framing === '全身') score += 1;
             }
 
-            // 6) Slot-aware facing preference (characters look inward toward center)
+            // 6) Slot-aware facing preference
             if (slot === 'left') {
                 if (entry.facing === 'right') score += 18;
                 else if (entry.facing === 'front') score += 12;
@@ -307,8 +356,6 @@ export class AssetMatcher {
         if (typeof query.mirror === 'boolean') {
             autoMirror = query.mirror;
         } else {
-            // Left character looking left faces off-screen -> mirror inward to look right.
-            // Right character looking right faces off-screen -> mirror inward to look left.
             if (slot === 'left' && entry.facing === 'left') autoMirror = true;
             if (slot === 'right' && entry.facing === 'right') autoMirror = true;
         }
@@ -317,7 +364,7 @@ export class AssetMatcher {
             matched: true,
             isNpcFallback: false,
             character: pool.record.name,
-            era: pool.era,
+            era: entry._scope || pool.era,
             availableOutfits: pool.record.availableOutfits || [],
             availableStages: pool.record.availableStages || [],
             availablePeriods: pool.record.availablePeriods || [],
@@ -330,13 +377,17 @@ export class AssetMatcher {
     }
 
     /**
-     * Deterministic background selection strictly scoped to current era + common
-     * unless explicit target era is provided.
+     * Deterministic background selection:
+     * - When scope === 'auto': searches all backgrounds in the active pack cleanly.
+     * - When a specific scope is chosen: prioritizes scope + common (+24 bonus),
+     *   and allows high-confidence explicit hits from other scopes while still
+     *   rejecting zero/low matches (never randomly jumping scenes).
      */
     matchBackground(query = {}) {
         const location = String(query.location || '').trim();
         const canonTime = normalizeTime(query.time || location);
-        const era = String(query.era || 'D1').trim();
+        const rawScope = String(query.era || query.scope || 'auto').trim();
+        const isAuto = !rawScope || rawScope.toLowerCase() === 'auto';
         const bgs = this.catalog.backgrounds || {};
 
         // Exact file override
@@ -349,68 +400,80 @@ export class AssetMatcher {
             }
         }
 
-        const primaryPool = (bgs[era] || []).map((b) => ({ ...b, _poolPriority: 2 }));
-        const commonPool = (era === 'common' ? [] : (bgs.common || [])).map((b) => ({ ...b, _poolPriority: 1 }));
-        const scopedPool = [...primaryPool, ...commonPool];
+        const candidatePool = [];
+        for (const [scopeKey, list] of Object.entries(bgs)) {
+            if (!Array.isArray(list)) continue;
+            const priority = isAuto
+                ? (scopeKey === 'common' ? 1 : 2)
+                : (scopeKey.toLowerCase() === rawScope.toLowerCase() ? 3 : (scopeKey === 'common' ? 2 : 0));
+            for (const bg of list) {
+                candidatePool.push({ ...bg, _poolPriority: priority });
+            }
+        }
 
-        if (!scopedPool.length) {
-            return { matched: false, reason: '当前纪元背景库为空' };
+        if (!candidatePool.length) {
+            return { matched: false, reason: '当前图包背景库为空' };
         }
 
         if (!location) {
-            // Pick time-matched common/era neutral backdrop if no location was provided
-            const timed = scopedPool.find((b) => !canonTime || b.timeBucket === canonTime) || scopedPool[0];
-            return { matched: true, entry: timed, urls: this.buildUrls(timed.path), reason: '默认纪元场景' };
+            const preferred = candidatePool.filter((b) => b._poolPriority >= 1);
+            const pool = preferred.length ? preferred : candidatePool;
+            const timed = pool.find((b) => !canonTime || b.timeBucket === canonTime) || pool[0];
+            return { matched: true, entry: timed, urls: this.buildUrls(timed.path), reason: '默认场景' };
         }
 
         const tokens = tokenizeLocation(location);
         let best = null;
         let bestScore = 0;
 
-        for (const bg of scopedPool) {
-            let score = 0;
+        for (const bg of candidatePool) {
+            let locScore = 0;
             const hay = `${bg.location} ${bg.desc}`.toLowerCase();
             const locLower = location.toLowerCase();
 
-            // Exact location / ID hit
             if (bg.id.toLowerCase() === locLower || bg.location.toLowerCase() === locLower) {
-                score += 200;
+                locScore += 200;
             } else if (bg.location.toLowerCase().includes(locLower) || locLower.includes(bg.location.toLowerCase())) {
-                score += 120;
+                locScore += 120;
             }
 
-            // Keyword token overlap (weighted by token length so specific places beat generic words)
             for (const tok of tokens) {
                 if (tok.length < 2) continue;
-                if (bg.keywords.some((kw) => kw === tok)) {
-                    score += 45 + tok.length * 6;
+                if (Array.isArray(bg.keywords) && bg.keywords.some((kw) => kw === tok)) {
+                    locScore += 45 + tok.length * 6;
                 } else if (hay.includes(tok.toLowerCase())) {
-                    score += 22 + tok.length * 4;
+                    locScore += 22 + tok.length * 4;
                 }
             }
 
-            // Only score time/era bonus if there was an actual location relevance hit!
-            if (score > 0) {
-                if (bg._poolPriority === 2) score += 24;
-                if (canonTime) {
-                    if (bg.timeBucket === canonTime) score += 35;
-                    else if (canonTime === '夜晚' && bg.timeBucket === '黄昏') score += 8;
-                    else if (canonTime === '清晨' && bg.timeBucket === '日间') score += 10;
-                    else score -= 12;
-                }
+            if (locScore <= 0) continue;
+
+            // Cross-scope fallback requires strong location confidence (>= 90) when user pinned a specific scope
+            if (!isAuto && bg._poolPriority === 0 && locScore < 90) {
+                continue;
             }
 
-            if (score > bestScore) {
-                bestScore = score;
+            let totalScore = locScore;
+            if (bg._poolPriority === 3) totalScore += 26;
+            else if (bg._poolPriority === 2) totalScore += 12;
+
+            if (canonTime) {
+                if (bg.timeBucket === canonTime) totalScore += 35;
+                else if (canonTime === '夜晚' && bg.timeBucket === '黄昏') totalScore += 8;
+                else if (canonTime === '清晨' && bg.timeBucket === '日间') totalScore += 10;
+                else totalScore -= 12;
+            }
+
+            if (totalScore > bestScore) {
+                bestScore = totalScore;
                 best = bg;
             }
         }
 
-        // Strict threshold: never jump to an unrelated background on zero token match!
         if (!best || bestScore < 26) {
             return {
                 matched: false,
-                reason: `未在 ${era}+common 中命中「${location}」（严格保持原背景不乱切）`,
+                reason: `未命中「${location}」（严格保持原背景不乱切）`,
             };
         }
 
@@ -423,16 +486,20 @@ export class AssetMatcher {
         };
     }
 
-    listCharacterEntries(rawName, era = 'D1') {
-        const pool = this.resolveCharacterPool(rawName, era);
+    listCharacterEntries(rawName, scope = 'auto') {
+        const pool = this.resolveCharacterPool(rawName, scope);
         return pool ? pool.record : null;
     }
 
-    listBackgrounds(era = 'D1') {
+    listBackgrounds(scope = 'auto') {
         const bgs = this.catalog.backgrounds || {};
+        const norm = String(scope || 'auto').trim();
+        if (!norm || norm.toLowerCase() === 'auto') {
+            return Object.values(bgs).flat();
+        }
         return [
-            ...(bgs[era] || []),
-            ...(era === 'common' ? [] : (bgs.common || [])),
+            ...(bgs[norm] || []),
+            ...(norm === 'common' ? [] : (bgs.common || [])),
         ];
     }
 }

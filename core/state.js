@@ -15,13 +15,14 @@ import { parseDirectorMessage, splitNarrativePages } from './protocol.js';
 
 const DEFAULT_SETTINGS = {
     enabled: true,
-    era: 'D1',
+    era: 'auto', // 'auto' (cross-era / cross-scope) or any pack-defined scope like 'D1'..'D4'
     theme: 'dark', // 'dark' | 'light'
     showProtagonistSprite: false, // Explicitly OFF by default per user spec
     protagonistNames: [], // Auto-populated with {{user}} name + optional manual aliases
     artStyle: 'auto', // 'auto' | 'standard' | 'comic'
     allowNpcFallback: false, // Zero blind guessing by default
     hideDirectorTagsInChat: true,
+    autoInjectPrompt: true,
     customBaseUrl: '',
     typewriterSpeed: 0, // 0 = instant crisp render (zero lag), >0 = ms per char
 };
@@ -34,7 +35,7 @@ export class GalStageState {
     }
 
     reset() {
-        this.era = this.settings.era || 'D1';
+        this.era = this.settings.era || 'auto';
         this.background = null; // { location, time, filter, match }
         this.slots = { left: null, center: null, right: null };
         this.hiddenProtagonist = null; // Stored when protagonist is on scene while toggle is OFF
@@ -53,8 +54,9 @@ export class GalStageState {
     updateSettings(patch = {}) {
         const prevShowProtag = this.settings.showProtagonistSprite;
         this.settings = { ...this.settings, ...patch };
-        if (patch.era && /^D[1-4]$/i.test(patch.era)) {
-            this.era = patch.era.toUpperCase();
+        if (patch.era !== undefined) {
+            const cleanedScope = String(patch.era || 'auto').trim();
+            this.era = cleanedScope || 'auto';
         }
         if (patch.customBaseUrl !== undefined) {
             this.matcher.setBaseUrl(patch.customBaseUrl);
