@@ -1,0 +1,188 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import { parseDirectorMessage, stripDirectorTags, splitNarrativePages } from '../core/protocol.js';
+import { AssetMatcher } from '../core/matcher.js';
+import { GalStageState } from '../core/state.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const EXT_ROOT = path.resolve(__dirname, '..');
+
+const manifest = JSON.parse(fs.readFileSync(path.join(EXT_ROOT, 'manifest.json'), 'utf8'));
+const catalog = JSON.parse(fs.readFileSync(path.join(EXT_ROOT, 'data/catalog.json'), 'utf8'));
+
+test('manifest.json conforms to SillyTavern extension contract', () => {
+    assert.equal(typeof manifest.display_name, 'string');
+    assert.ok(manifest.display_name.length > 0);
+    assert.equal(manifest.js, 'index.js');
+    assert.equal(manifest.css, 'style.css');
+    assert.equal(manifest.requires, undefined, 'must not use deprecated requires field');
+    assert.equal(manifest.optional, undefined, 'must not use deprecated optional field');
+    assert.ok(fs.existsSync(path.join(EXT_ROOT, manifest.js)));
+    assert.ok(fs.existsSync(path.join(EXT_ROOT, manifest.css)));
+});
+
+test('catalog.json contains full 1105 pre-classified sprites and 312 backgrounds', () => {
+    assert.equal(catalog.stats.totalSprites, 1105);
+    assert.equal(catalog.stats.totalCharacters, 173);
+    assert.equal(catalog.stats.totalBackgrounds, 312);
+    assert.equal(catalog.npcFallbacks.length, 16);
+
+    // Every sprite entry must have all 7 classification dimensions populated
+    for (const [era, group] of Object.entries(catalog.sprites)) {
+        for (const [charName, record] of Object.entries(group)) {
+            assert.ok(record.entries.length > 0, `${era}/${charName} has entries`);
+            for (const entry of record.entries) {
+                assert.ok(entry.file && entry.path, `${era}/${charName} file/path`);
+                assert.ok(['幼年', '少年', '青年', '成年', '巅峰'].includes(entry.ageStage), `valid ageStage for ${entry.file}`);
+                assert.ok(Array.isArray(entry.outfits) && entry.outfits.length > 0, `outfits for ${entry.file}`);
+                assert.ok(Array.isArray(entry.moods) && entry.moods.length > 0, `moods for ${entry.file}`);
+                assert.ok(['半身', '七分身', '全身'].includes(entry.framing), `framing for ${entry.file}`);
+                assert.ok(['left', 'front', 'right'].includes(entry.facing), `facing for ${entry.file}`);
+                assert.ok(['standard', 'comic'].includes(entry.artStyle), `artStyle for ${entry.file}`);
+            }
+        }
+    }
+});
+
+test('protocol parser handles fullwidth/halfwidth tags, streaming tail strip, and dialogue paging', () => {
+    const raw = `
+[背景:史莱克学院正门|时段=黄昏|纪元=D1]
+【登场：小舞｜位=左｜情=害羞｜装=礼服｜阶=青年】
+[换装:唐三|装=海神神装]
+小舞：「快看，夕阳照过来了。」
+[登场:宁荣荣|位=右`;
+
+    const parsed = parseDirectorMessage(raw);
+    assert.equal(parsed.commands.length, 3);
+    assert.equal(parsed.commands[0].type, 'bg');
+    assert.equal(parsed.commands[0].location, '史莱克学院正门');
+    assert.equal(parsed.commands[0].time, '黄昏');
+    assert.equal(parsed.commands[1].type, 'show');
+    assert.equal(parsed.commands[1].character, '小舞');
+    assert.equal(parsed.commands[1].slot, 'left');
+    assert.equal(parsed.commands[1].mood, '害羞');
+    assert.equal(parsed.commands[1].outfit, '礼服');
+    assert.equal(parsed.commands[2].type, 'outfit');
+    assert.equal(parsed.commands[2].outfit, '海神神装');
+
+    assert.equal(parsed.cleanText, '小舞：「快看，夕阳照过来了。」');
+    assert.equal(stripDirectorTags(raw), '小舞：「快看，夕阳照过来了。」');
+
+    const pages = splitNarrativePages(parsed.cleanText);
+    assert.equal(pages.length, 1);
+    assert.equal(pages[0].speaker, '小舞');
+});
+
+test('matcher performs deterministic outfit/stage/mood matching and never blindly guesses unknown NPCs', () => {
+    const matcher = new AssetMatcher(catalog);
+
+    // 1) Unknown NPC strictly skipped when allowNpcFallback is false
+    const unknown = matcher.matchSprite({ character: '路人甲铁匠', era: 'D1', allowNpcFallback: false });
+    assert.equal(unknown.matched, false);
+
+    // 2) Outfit switching for 小舞 (校服 vs 礼服) resolves to distinct classified sprites
+    const school = matcher.matchSprite({ character: '小舞', era: 'D1', outfit: '校服', stage: '少年', mood: '开心' });
+    const gown = matcher.matchSprite({ character: '小舞', era: 'D1', outfit: '礼服', stage: '青年', mood: '微笑' });
+    assert.equal(school.matched, true);
+    assert.equal(gown.matched, true);
+    assert.ok(school.entry.outfits.includes('校服'));
+    assert.ok(gown.entry.outfits.includes('礼服'));
+    assert.notEqual(school.entry.file, gown.entry.file);
+
+    // 3) Direct period naming works for multi-sprite characters (e.g. 霍雨浩 外院新生绿校服 vs 情绪之神)
+    const hyhSchool = matcher.matchSprite({ character: '霍雨浩', era: 'D2', outfit: '外院新生绿校服' });
+    const hyhGod = matcher.matchSprite({ character: '霍雨浩', era: 'D2', outfit: '神装', stage: '巅峰' });
+    assert.equal(hyhSchool.matched, true);
+    assert.equal(hyhGod.matched, true);
+    assert.match(hyhSchool.entry.period, /外院新生绿校服/);
+    assert.match(hyhGod.entry.period, /情绪之神/);
+
+    // 4) Strict era background scoping & no random jump on unmatched location
+    const d1Bg = matcher.matchBackground({ location: '史莱克', time: '夜晚', era: 'D1' });
+    assert.equal(d1Bg.matched, true);
+    assert.ok(['D1', 'common'].includes(d1Bg.entry.era));
+
+    const bogusBg = matcher.matchBackground({ location: '不存在的赛博朋克火星基地', era: 'D1' });
+    assert.equal(bogusBg.matched, false);
+});
+
+test('state machine enforces protagonist default OFF + live toggle and outfit persistence across turns', () => {
+    const matcher = new AssetMatcher(catalog);
+    const state = new GalStageState(matcher, {
+        era: 'D1',
+        protagonistNames: ['唐三'],
+    });
+
+    // Default MUST be OFF
+    assert.equal(state.settings.showProtagonistSprite, false);
+
+    // Turn 1: protagonist + 小舞 enter
+    state.applyMessage(`
+[背景:史莱克学院|时段=日间]
+[登场:唐三|位=左|装=校服|主角=是]
+[登场:小舞|位=右|装=校服|情=开心]
+小舞：「三哥早安！」
+`);
+
+    let snap = state.getSnapshot();
+    assert.equal(snap.slots.left, null, 'protagonist must stay hidden when toggle is OFF');
+    assert.equal(snap.hasHiddenProtagonist, true, 'protagonist is buffered for instant reveal');
+    assert.equal(snap.slots.right?.character, '小舞');
+
+    // Manual toggle ON reveals protagonist immediately without regeneration
+    state.updateSettings({ showProtagonistSprite: true });
+    snap = state.getSnapshot();
+    assert.equal(snap.slots.left?.character, '唐三');
+    assert.equal(snap.slots.right?.character, '小舞');
+
+    // Manual toggle OFF hides protagonist immediately again
+    state.updateSettings({ showProtagonistSprite: false });
+    snap = state.getSnapshot();
+    assert.equal(snap.slots.left, null);
+    assert.equal(snap.hasHiddenProtagonist, true);
+
+    // Turn 2: [换装] persists into Turn 3 [表情] without re-specifying outfit
+    state.applyMessage('[换装:小舞|装=礼服|阶=青年]');
+    const afterOutfitFile = state.getSnapshot().slots.right?.match?.entry;
+    assert.ok(afterOutfitFile?.outfits.includes('礼服'));
+
+    state.applyMessage('[表情:小舞|情=害羞]\n小舞：「别看啦……」');
+    const afterExprFile = state.getSnapshot().slots.right?.match?.entry;
+    assert.ok(afterExprFile?.outfits.includes('礼服'), 'outfit must persist across subsequent expression turns');
+});
+
+test('facing auto-mirror keeps left/right characters looking inward', () => {
+    const matcher = new AssetMatcher(catalog);
+    const leftChar = catalog.sprites.D1['小舞'].entries.find((e) => e.facing === 'left');
+    const rightChar = catalog.sprites.D1['小舞'].entries.find((e) => e.facing === 'right');
+    if (leftChar) {
+        const res = matcher.matchSprite({ character: '小舞', era: 'D1', slot: 'left', exactFile: leftChar.file });
+        assert.equal(res.autoMirror, true, 'left-facing sprite in left slot must auto-mirror inward');
+    }
+    if (rightChar) {
+        const res = matcher.matchSprite({ character: '小舞', era: 'D1', slot: 'right', exactFile: rightChar.file });
+        assert.equal(res.autoMirror, true, 'right-facing sprite in right slot must auto-mirror inward');
+    }
+});
+
+test('zero Tavern Helper / JS-Slash-Runner coupling in executable plugin code', () => {
+    const filesToCheck = [
+        'index.js',
+        'adapters/sillytavern.js',
+        'core/protocol.js',
+        'core/matcher.js',
+        'core/state.js',
+        'core/renderer.js',
+    ];
+    for (const rel of filesToCheck) {
+        const raw = fs.readFileSync(path.join(EXT_ROOT, rel), 'utf8');
+        const codeOnly = raw
+            .replace(/\/\*[\s\S]*?\*\//g, '')
+            .replace(/\/\/[^\n]*/g, '');
+        assert.doesNotMatch(codeOnly, /TavernHelper|tavern_helper|JS-Slash-Runner|triggerSlash/i, `${rel} must have zero Tavern Helper dependency`);
+    }
+});

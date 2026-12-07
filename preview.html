@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>斗罗 Gal 导演引擎 · 脱离酒馆独立预览台</title>
+    <link rel="stylesheet" href="./style.css" />
+    <style>
+        html, body {
+            margin: 0;
+            padding: 0;
+            width: 100%;
+            height: 100%;
+            background: #0b0e16;
+            color: #eef3ff;
+            font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+            overflow: hidden;
+        }
+        .preview-shell {
+            display: grid;
+            grid-template-columns: 360px 1fr;
+            width: 100%;
+            height: 100%;
+        }
+        .preview-sidebar {
+            background: #121726;
+            border-right: 1px solid rgba(255,255,255,0.12);
+            padding: 14px;
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+            overflow-y: auto;
+        }
+        .preview-sidebar h1 {
+            margin: 0;
+            font-size: 15px;
+            font-weight: 600;
+        }
+        .preview-sidebar p {
+            margin: 0;
+            font-size: 12px;
+            line-height: 1.5;
+            color: rgba(215, 224, 245, 0.78);
+        }
+        .preview-row {
+            display: flex;
+            gap: 6px;
+            flex-wrap: wrap;
+        }
+        .preview-btn {
+            padding: 6px 10px;
+            border-radius: 8px;
+            border: 1px solid rgba(255,255,255,0.18);
+            background: rgba(255,255,255,0.08);
+            color: #f3f6ff;
+            font-size: 12px;
+            cursor: pointer;
+        }
+        .preview-btn:hover {
+            background: rgba(143,184,255,0.22);
+        }
+        .preview-script {
+            width: 100%;
+            min-height: 220px;
+            box-sizing: border-box;
+            border-radius: 10px;
+            border: 1px solid rgba(255,255,255,0.16);
+            background: #0b0f1b;
+            color: #e8eeff;
+            padding: 10px;
+            font-size: 12.5px;
+            line-height: 1.55;
+            resize: vertical;
+        }
+        .preview-stage-wrap {
+            position: relative;
+            width: 100%;
+            height: 100%;
+        }
+        .preview-log {
+            font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+            font-size: 11px;
+            line-height: 1.45;
+            background: #0a0d16;
+            border: 1px solid rgba(255,255,255,0.12);
+            border-radius: 8px;
+            padding: 8px;
+            color: #9ec0ff;
+            white-space: pre-wrap;
+            max-height: 180px;
+            overflow-y: auto;
+        }
+        @media (max-width: 900px) {
+            .preview-shell { grid-template-columns: 1fr; grid-template-rows: 260px 1fr; }
+        }
+    </style>
+</head>
+<body>
+    <div class="preview-shell">
+        <aside class="preview-sidebar">
+            <h1>斗罗 Gal 引擎 · 独立预览（零酒馆依赖）</h1>
+            <p>直接运行与酒馆插件完全相同的 <code>core/</code> 引擎。支持方案 A 导演指令、换装持久化、主角立绘默认关闭+手动开启、7 维分类衣橱。</p>
+            <div class="preview-row">
+                <button class="preview-btn" data-demo="d1">示例1：D1 史莱克初遇</button>
+                <button class="preview-btn" data-demo="outfit">示例2：小舞换装+表情</button>
+                <button class="preview-btn" data-demo="protag">示例3：含主角登场(默认隐藏)</button>
+                <button class="preview-btn" data-demo="d2">示例4：D2 霍雨浩+王冬儿</button>
+            </div>
+            <textarea id="scriptInput" class="preview-script"></textarea>
+            <div class="preview-row">
+                <button class="preview-btn" id="runBtn">应用导演脚本</button>
+                <button class="preview-btn" id="resetBtn">清场重置</button>
+            </div>
+            <div id="debugLog" class="preview-log">正在加载 catalog.json …</div>
+        </aside>
+        <main class="preview-stage-wrap" id="stageMount"></main>
+    </div>
+
+    <script type="module">
+        import { AssetMatcher } from './core/matcher.js';
+        import { GalStageState } from './core/state.js';
+        import { GalStageRenderer } from './core/renderer.js';
+
+        const DEMOS = {
+            d1: `[纪元:D1]
+[背景:史莱克学院正门|时段=黄昏]
+[登场:小舞|位=左|情=开心|装=校服|阶=少年]
+[登场:宁荣荣|位=右|情=微笑|装=校服|阶=少年]
+小舞：「快走快走，再晚食堂可就没胡萝卜炖肉啦！」
+宁荣荣：「真拿你没办法，夕阳都要落山了，先等三哥他们汇合吧。」`,
+
+            outfit: `[换装:小舞|装=礼服|阶=青年]
+[表情:小舞|情=害羞]
+小舞：「咳……换上这身星斗礼裙，你、你别一直盯着我看呀……」`,
+
+            protag: `[纪元:D1]
+[背景:史莱克学院宿舍|时段=夜晚]
+[登场:唐三|位=左|情=认真|装=校服|主角=是]
+[登场:小舞|位=右|情=微笑|装=常服]
+唐三：「夜深了，明天的实战课还要早起。」
+小舞：「知道啦，点右上角第一个人物图标就能手动打开/关闭主角立绘哦！」`,
+
+            d2: `[纪元:D2]
+[背景:史莱克学院|时段=日间]
+[登场:霍雨浩|位=左|情=认真|装=外院新生绿校服]
+[登场:王冬儿|位=右|情=得意|装=内院红校服]
+王冬儿：「怎么，刚进外院就被我的光明女神蝶震住了？」`,
+        };
+
+        const scriptInput = document.getElementById('scriptInput');
+        const debugLog = document.getElementById('debugLog');
+        const mountEl = document.getElementById('stageMount');
+
+        const res = await fetch('./data/catalog.json');
+        const catalog = await res.json();
+        const matcher = new AssetMatcher(catalog);
+        const state = new GalStageState(matcher, {
+            era: 'D1',
+            theme: 'dark',
+            showProtagonistSprite: false,
+            protagonistNames: ['唐三'],
+        });
+
+        const renderer = new GalStageRenderer(mountEl, state, matcher, {
+            onSendInput(text) {
+                state.applyMessage(text);
+                renderer.render();
+                dumpState();
+            },
+            onClose() {
+                debugLog.textContent = '独立预览模式已点击收起按钮（在酒馆中会收起全屏舞台）。';
+            },
+        });
+
+        function dumpState() {
+            const snap = state.getSnapshot();
+            debugLog.textContent = JSON.stringify({
+                era: snap.era,
+                showProtagonistSprite: snap.showProtagonistSprite,
+                hasHiddenProtagonist: snap.hasHiddenProtagonist,
+                background: snap.background?.match?.entry?.path || null,
+                slots: {
+                    left: snap.slots.left?.match?.entry?.file || null,
+                    center: snap.slots.center?.match?.entry?.file || null,
+                    right: snap.slots.right?.match?.entry?.file || null,
+                },
+                wardrobe: snap.wardrobe,
+                diagnostics: snap.diagnostics,
+            }, null, 2);
+        }
+
+        document.querySelectorAll('[data-demo]').forEach((btn) => {
+            btn.addEventListener('click', () => {
+                scriptInput.value = DEMOS[btn.dataset.demo] || '';
+                state.applyMessage(scriptInput.value);
+                renderer.render();
+                dumpState();
+            });
+        });
+
+        document.getElementById('runBtn').addEventListener('click', () => {
+            state.applyMessage(scriptInput.value);
+            renderer.render();
+            dumpState();
+        });
+
+        document.getElementById('resetBtn').addEventListener('click', () => {
+            state.reset();
+            renderer.render();
+            dumpState();
+        });
+
+        scriptInput.value = DEMOS.d1;
+        state.applyMessage(DEMOS.d1);
+        renderer.render();
+        dumpState();
+    </script>
+</body>
+</html>

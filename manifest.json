@@ -1,0 +1,10 @@
+{
+  "display_name": "斗罗 Gal 导演引擎 (Douluo Gal Engine)",
+  "loading_order": 50,
+  "js": "index.js",
+  "css": "style.css",
+  "author": "kwer615",
+  "version": "1.0.0",
+  "homePage": "https://github.com/kwer615/douluo-gal-engine",
+  "auto_update": true
+}

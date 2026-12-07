@@ -1,0 +1,503 @@
+/**
+ * Douluo Gal Engine — Deterministic Stage State Machine & Wardrobe Memory
+ *
+ * Key guarantees:
+ * 1) Protagonist sprite is OFF by default (`showProtagonistSprite: false`) and can be
+ *    toggled ON/OFF live at any moment without AI regeneration.
+ * 2) Character outfits (`[换装]`) and manual wardrobe overrides persist deterministically
+ *    across turns until changed or cleared.
+ * 3) Max 3 stage slots (`left`, `center`, `right`); auto-placement keeps 1 char centered,
+ *    2 chars balanced (`left` + `right`), 3 chars (`left` + `center` + `right`).
+ * 4) Full replay from chat transcript restores exact background, cast, and outfits.
+ */
+
+import { parseDirectorMessage, splitNarrativePages } from './protocol.js';
+
+const DEFAULT_SETTINGS = {
+    enabled: true,
+    era: 'D1',
+    theme: 'dark', // 'dark' | 'light'
+    showProtagonistSprite: false, // Explicitly OFF by default per user spec
+    protagonistNames: [], // Auto-populated with {{user}} name + optional manual aliases
+    artStyle: 'auto', // 'auto' | 'standard' | 'comic'
+    allowNpcFallback: false, // Zero blind guessing by default
+    hideDirectorTagsInChat: true,
+    customBaseUrl: '',
+    typewriterSpeed: 0, // 0 = instant crisp render (zero lag), >0 = ms per char
+};
+
+export class GalStageState {
+    constructor(matcher, initialSettings = {}) {
+        this.matcher = matcher;
+        this.settings = { ...DEFAULT_SETTINGS, ...initialSettings };
+        this.reset();
+    }
+
+    reset() {
+        this.era = this.settings.era || 'D1';
+        this.background = null; // { location, time, filter, match }
+        this.slots = { left: null, center: null, right: null };
+        this.hiddenProtagonist = null; // Stored when protagonist is on scene while toggle is OFF
+        this.wardrobe = new Map(); // canonicalName -> { outfit, stage, artStyle, exactFile, lockedByUser }
+        this.activeSpeaker = '';
+        this.focusCharacter = '';
+        this.lastEffect = '';
+        this.pages = [];
+        this.pageIndex = 0;
+        this.lastRawText = '';
+        this.lastCleanText = '';
+        this.lastCommands = [];
+        this.diagnostics = [];
+    }
+
+    updateSettings(patch = {}) {
+        const prevShowProtag = this.settings.showProtagonistSprite;
+        this.settings = { ...this.settings, ...patch };
+        if (patch.era && /^D[1-4]$/i.test(patch.era)) {
+            this.era = patch.era.toUpperCase();
+        }
+        if (patch.customBaseUrl !== undefined) {
+            this.matcher.setBaseUrl(patch.customBaseUrl);
+        }
+        if (patch.showProtagonistSprite !== undefined && patch.showProtagonistSprite !== prevShowProtag) {
+            this._syncProtagonistVisibility();
+        }
+    }
+
+    setProtagonistNames(names = []) {
+        const clean = [...new Set(names.map((n) => String(n || '').trim()).filter(Boolean))];
+        this.settings.protagonistNames = clean;
+    }
+
+    isProtagonist(characterName, cmdFlag = false) {
+        if (cmdFlag) return true;
+        const name = String(characterName || '').trim();
+        if (!name) return false;
+        if (name === '主角' || name === '{{user}}' || name === '我') return true;
+        return this.settings.protagonistNames.some((p) => p === name);
+    }
+
+    /**
+     * Manual user override from the Wardrobe drawer: locks a character's outfit/stage/file.
+     */
+    setManualWardrobe(characterName, override = {}) {
+        const pool = this.matcher.resolveCharacterPool(characterName, this.era);
+        const key = pool ? pool.record.name : String(characterName || '').trim();
+        if (!key) return;
+
+        const prev = this.wardrobe.get(key) || {};
+        const next = {
+            ...prev,
+            outfit: override.outfit !== undefined ? override.outfit : prev.outfit,
+            stage: override.stage !== undefined ? override.stage : prev.stage,
+            artStyle: override.artStyle !== undefined ? override.artStyle : prev.artStyle,
+            exactFile: override.exactFile !== undefined ? override.exactFile : '',
+            lockedByUser: override.lockedByUser !== undefined ? override.lockedByUser : true,
+        };
+        this.wardrobe.set(key, next);
+        this._refreshCharacterOnStage(key);
+    }
+
+    clearManualWardrobe(characterName) {
+        const pool = this.matcher.resolveCharacterPool(characterName, this.era);
+        const key = pool ? pool.record.name : String(characterName || '').trim();
+        if (!key) return;
+        this.wardrobe.delete(key);
+        this._refreshCharacterOnStage(key);
+    }
+
+    setManualBackground(bgEntry) {
+        if (!bgEntry) return;
+        const match = this.matcher.matchBackground({ exactPath: bgEntry.path, era: bgEntry.era });
+        if (match.matched) {
+            this.background = {
+                location: bgEntry.location,
+                time: bgEntry.timeBucket,
+                filter: '',
+                match,
+                lockedByUser: true,
+            };
+        }
+    }
+
+    /**
+     * Replay an ordered list of chat messages (assistant + optional system/user)
+     * so reload / chat switch restores exact scene, outfits, and cast.
+     */
+    replayTranscript(messages = []) {
+        const preservedUserWardrobe = new Map();
+        for (const [k, v] of this.wardrobe.entries()) {
+            if (v?.lockedByUser) preservedUserWardrobe.set(k, v);
+        }
+
+        this.reset();
+        for (const [k, v] of preservedUserWardrobe.entries()) {
+            this.wardrobe.set(k, v);
+        }
+
+        const list = Array.isArray(messages) ? messages : [];
+        let lastAssistantIdx = -1;
+        for (let i = list.length - 1; i >= 0; i--) {
+            if (list[i] && !list[i].isUser) {
+                lastAssistantIdx = i;
+                break;
+            }
+        }
+
+        for (let i = 0; i < list.length; i++) {
+            const msg = list[i];
+            if (!msg || msg.isUser) continue;
+            this.applyMessage(msg.text || '', {
+                isLatest: i === lastAssistantIdx,
+                speakerHint: msg.name || '',
+            });
+        }
+
+        return this.getSnapshot();
+    }
+
+    /**
+     * Apply one assistant message (supports both finalized and streaming updates).
+     */
+    applyMessage(rawText, options = {}) {
+        const parsed = parseDirectorMessage(rawText);
+        this.lastRawText = String(rawText || '');
+        this.lastCleanText = parsed.cleanText;
+        this.lastCommands = parsed.commands;
+        this.lastEffect = '';
+
+        for (const cmd of parsed.commands) {
+            this._executeCommand(cmd);
+        }
+
+        if (options.isLatest !== false) {
+            this.pages = splitNarrativePages(parsed.cleanText);
+            this.pageIndex = Math.max(0, this.pages.length - 1);
+            const currentPage = this.pages[this.pageIndex];
+            if (currentPage?.speaker) {
+                this.activeSpeaker = this._canonicalName(currentPage.speaker);
+            } else if (this.focusCharacter) {
+                this.activeSpeaker = this.focusCharacter;
+            }
+        }
+
+        return this.getSnapshot();
+    }
+
+    nextPage() {
+        if (this.pageIndex < this.pages.length - 1) {
+            this.pageIndex++;
+            this._syncSpeakerFromCurrentPage();
+            return true;
+        }
+        return false;
+    }
+
+    prevPage() {
+        if (this.pageIndex > 0) {
+            this.pageIndex--;
+            this._syncSpeakerFromCurrentPage();
+            return true;
+        }
+        return false;
+    }
+
+    goToPage(idx) {
+        if (!this.pages.length) return;
+        this.pageIndex = Math.max(0, Math.min(this.pages.length - 1, idx));
+        this._syncSpeakerFromCurrentPage();
+    }
+
+    _syncSpeakerFromCurrentPage() {
+        const cur = this.pages[this.pageIndex];
+        if (cur?.speaker) {
+            this.activeSpeaker = this._canonicalName(cur.speaker);
+        }
+    }
+
+    _canonicalName(rawName) {
+        const pool = this.matcher.resolveCharacterPool(rawName, this.era);
+        return pool ? pool.record.name : String(rawName || '').trim();
+    }
+
+    _executeCommand(cmd) {
+        switch (cmd.type) {
+            case 'era':
+                if (/^D[1-4]$/.test(cmd.era)) this.era = cmd.era;
+                break;
+
+            case 'bg': {
+                const targetEra = cmd.era || this.era;
+                const match = this.matcher.matchBackground({
+                    location: cmd.location,
+                    time: cmd.time,
+                    era: targetEra,
+                });
+                if (match.matched) {
+                    this.background = {
+                        location: cmd.location || match.entry.location,
+                        time: cmd.time || match.entry.timeBucket,
+                        filter: cmd.filter || '',
+                        match,
+                    };
+                } else {
+                    this.diagnostics.push(match.reason);
+                }
+                break;
+            }
+
+            case 'clear':
+                this.slots = { left: null, center: null, right: null };
+                this.hiddenProtagonist = null;
+                this.focusCharacter = '';
+                break;
+
+            case 'hide': {
+                const canon = this._canonicalName(cmd.character);
+                for (const s of ['left', 'center', 'right']) {
+                    if (this.slots[s]?.character === canon) this.slots[s] = null;
+                }
+                if (this.hiddenProtagonist?.character === canon) {
+                    this.hiddenProtagonist = null;
+                }
+                if (this.focusCharacter === canon) this.focusCharacter = '';
+                break;
+            }
+
+            case 'outfit': {
+                const canon = this._canonicalName(cmd.character);
+                const prev = this.wardrobe.get(canon) || {};
+                // Respect user manual lock unless user clears it
+                if (!prev.lockedByUser) {
+                    this.wardrobe.set(canon, {
+                        ...prev,
+                        outfit: cmd.outfit || prev.outfit || '',
+                        stage: cmd.stage || prev.stage || '',
+                        artStyle: cmd.artStyle || prev.artStyle || '',
+                        exactFile: '',
+                        lockedByUser: false,
+                    });
+                }
+                this._refreshCharacterOnStage(canon, cmd.mood);
+                break;
+            }
+
+            case 'expr': {
+                const canon = this._canonicalName(cmd.character);
+                this._refreshCharacterOnStage(canon, cmd.mood);
+                this.activeSpeaker = canon;
+                break;
+            }
+
+            case 'focus':
+                this.focusCharacter = this._canonicalName(cmd.character);
+                this.activeSpeaker = this.focusCharacter;
+                break;
+
+            case 'fx':
+                this.lastEffect = cmd.effect || '震动';
+                break;
+
+            case 'show':
+                this._handleShow(cmd);
+                break;
+        }
+    }
+
+    _handleShow(cmd) {
+        const canon = this._canonicalName(cmd.character);
+        const isProtag = this.isProtagonist(cmd.character, cmd.isProtagonist) || this.isProtagonist(canon, cmd.isProtagonist);
+
+        // Update persisted wardrobe if command specifies outfit/stage (unless locked by user)
+        const existingWardrobe = this.wardrobe.get(canon) || {};
+        if (!existingWardrobe.lockedByUser && (cmd.outfit || cmd.stage || cmd.artStyle)) {
+            this.wardrobe.set(canon, {
+                ...existingWardrobe,
+                outfit: cmd.outfit || existingWardrobe.outfit || '',
+                stage: cmd.stage || existingWardrobe.stage || '',
+                artStyle: cmd.artStyle || existingWardrobe.artStyle || '',
+                exactFile: '',
+                lockedByUser: false,
+            });
+        }
+
+        const w = this.wardrobe.get(canon) || {};
+        const desiredSlot = this._chooseSlot(canon, cmd.slot, isProtag);
+
+        const match = this.matcher.matchSprite({
+            character: canon,
+            era: this.era,
+            outfit: w.outfit || cmd.outfit || '',
+            stage: w.stage || cmd.stage || '',
+            mood: cmd.mood || '',
+            framing: cmd.framing || '',
+            artStyle: w.artStyle || cmd.artStyle || this.settings.artStyle || 'auto',
+            slot: desiredSlot,
+            mirror: cmd.mirror,
+            exactFile: w.exactFile || '',
+            allowNpcFallback: this.settings.allowNpcFallback,
+        });
+
+        if (!match.matched) {
+            this.diagnostics.push(match.reason);
+            return;
+        }
+
+        const actor = {
+            character: match.character,
+            slot: desiredSlot,
+            mood: cmd.mood || '',
+            outfit: w.outfit || cmd.outfit || '',
+            stage: w.stage || cmd.stage || '',
+            framing: cmd.framing || match.entry.framing || '半身',
+            isProtagonist: isProtag,
+            match,
+        };
+
+        if (isProtag && !this.settings.showProtagonistSprite) {
+            // Buffer protagonist cleanly so toggling ON renders immediately!
+            this.hiddenProtagonist = actor;
+            return;
+        }
+
+        // Remove duplicate if character moved slots
+        for (const s of ['left', 'center', 'right']) {
+            if (this.slots[s]?.character === actor.character && s !== desiredSlot) {
+                this.slots[s] = null;
+            }
+        }
+        this.slots[desiredSlot] = actor;
+        this.activeSpeaker = actor.character;
+    }
+
+    _chooseSlot(canon, requestedSlot, isProtag) {
+        if (requestedSlot && ['left', 'center', 'right'].includes(requestedSlot)) {
+            return requestedSlot;
+        }
+        // Keep existing slot if already on stage
+        for (const s of ['left', 'center', 'right']) {
+            if (this.slots[s]?.character === canon) return s;
+        }
+        // If protagonist is manually turned ON and no slot specified, put on left edge
+        if (isProtag && !this.slots.left) return 'left';
+
+        const occupied = ['left', 'center', 'right'].filter((s) => Boolean(this.slots[s]));
+        if (occupied.length === 0) return 'center';
+        if (occupied.length === 1 && occupied[0] === 'center') {
+            // Rebalance 2 characters symmetrically: move existing center -> left, place new -> right
+            const moved = this.slots.center;
+            this.slots.left = { ...moved, slot: 'left' };
+            this.slots.center = null;
+            this._recomputeSlotFacing('left');
+            return 'right';
+        }
+        if (!this.slots.center) return 'center';
+        if (!this.slots.right) return 'right';
+        if (!this.slots.left) return 'left';
+        return 'right';
+    }
+
+    _recomputeSlotFacing(slotKey) {
+        const actor = this.slots[slotKey];
+        if (!actor) return;
+        const w = this.wardrobe.get(actor.character) || {};
+        actor.match = this.matcher.matchSprite({
+            character: actor.character,
+            era: this.era,
+            outfit: w.outfit || actor.outfit || '',
+            stage: w.stage || actor.stage || '',
+            mood: actor.mood || '',
+            framing: actor.framing || '',
+            artStyle: w.artStyle || this.settings.artStyle || 'auto',
+            slot: slotKey,
+            exactFile: w.exactFile || '',
+            allowNpcFallback: this.settings.allowNpcFallback,
+        });
+    }
+
+    _refreshCharacterOnStage(canon, newMood) {
+        const w = this.wardrobe.get(canon) || {};
+        for (const s of ['left', 'center', 'right']) {
+            const actor = this.slots[s];
+            if (actor && actor.character === canon) {
+                const mood = newMood || actor.mood || '';
+                const match = this.matcher.matchSprite({
+                    character: canon,
+                    era: this.era,
+                    outfit: w.outfit || actor.outfit || '',
+                    stage: w.stage || actor.stage || '',
+                    mood,
+                    framing: actor.framing || '',
+                    artStyle: w.artStyle || this.settings.artStyle || 'auto',
+                    slot: s,
+                    exactFile: w.exactFile || '',
+                    allowNpcFallback: this.settings.allowNpcFallback,
+                });
+                if (match.matched) {
+                    this.slots[s] = {
+                        ...actor,
+                        mood,
+                        outfit: w.outfit || actor.outfit || '',
+                        stage: w.stage || actor.stage || '',
+                        match,
+                    };
+                }
+            }
+        }
+        if (this.hiddenProtagonist && this.hiddenProtagonist.character === canon) {
+            const mood = newMood || this.hiddenProtagonist.mood || '';
+            const match = this.matcher.matchSprite({
+                character: canon,
+                era: this.era,
+                outfit: w.outfit || this.hiddenProtagonist.outfit || '',
+                stage: w.stage || this.hiddenProtagonist.stage || '',
+                mood,
+                slot: this.hiddenProtagonist.slot || 'left',
+                exactFile: w.exactFile || '',
+                allowNpcFallback: this.settings.allowNpcFallback,
+            });
+            if (match.matched) {
+                this.hiddenProtagonist = { ...this.hiddenProtagonist, mood, match };
+            }
+        }
+    }
+
+    _syncProtagonistVisibility() {
+        if (this.settings.showProtagonistSprite) {
+            if (this.hiddenProtagonist) {
+                const actor = this.hiddenProtagonist;
+                this.hiddenProtagonist = null;
+                const slot = this.slots[actor.slot] ? this._chooseSlot(actor.character, '', true) : actor.slot;
+                this.slots[slot] = { ...actor, slot };
+                this._recomputeSlotFacing(slot);
+            }
+        } else {
+            for (const s of ['left', 'center', 'right']) {
+                if (this.slots[s]?.isProtagonist) {
+                    this.hiddenProtagonist = this.slots[s];
+                    this.slots[s] = null;
+                }
+            }
+        }
+    }
+
+    getSnapshot() {
+        const currentPage = this.pages[this.pageIndex] || { speaker: this.activeSpeaker, text: this.lastCleanText };
+        return {
+            era: this.era,
+            theme: this.settings.theme,
+            showProtagonistSprite: this.settings.showProtagonistSprite,
+            background: this.background,
+            slots: { ...this.slots },
+            hasHiddenProtagonist: Boolean(this.hiddenProtagonist),
+            activeSpeaker: currentPage.speaker || this.activeSpeaker || '',
+            focusCharacter: this.focusCharacter,
+            lastEffect: this.lastEffect,
+            currentPage,
+            pageIndex: this.pageIndex,
+            pageCount: this.pages.length,
+            wardrobe: Object.fromEntries(this.wardrobe.entries()),
+            diagnostics: this.diagnostics.slice(-8),
+        };
+    }
+}
