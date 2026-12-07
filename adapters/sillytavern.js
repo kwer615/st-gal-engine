@@ -1,285 +1,367 @@
 /**
- * Douluo Gal Engine — SillyTavern Thin Adapter
+ * Gal Director Engine — SillyTavern Thin Adapter
  *
- * Strictly zero Tavern Helper / JS-Slash-Runner dependency.
  * Uses ONLY the official `SillyTavern.getContext()` API surface.
+ * Zero dependency on third-party helper scripts.
  * Namespaced under `extensionSettings['douluo-gal-engine']`.
- * Every listener & DOM node is paired with `dispose()` cleanup.
+ * Every listener, prompt injection & DOM node is paired with `dispose()` cleanup.
  */
 
 import { AssetMatcher } from '../core/matcher.js';
 import { GalStageState } from '../core/state.js';
-import { GalStageRenderer } from '../core/renderer.js';
 import { stripDirectorTags } from '../core/protocol.js';
+import { PackRegistry } from '../core/packs.js';
+import { createAssetsBridge } from '../core/assets-bridge.js';
+import { mountGalStage } from '../core/stage.js';
+import {
+    detectExtensionNameFromUrl,
+    readLocalManifest,
+    checkRemoteUpdate,
+    performSillyTavernUpdate,
+} from '../core/updater.js';
 
 export const EXTENSION_ID = 'douluo-gal-engine';
 const DIRECTOR_PROMPT_KEY = 'douluo-gal-engine-director';
 
 const DEFAULT_EXT_SETTINGS = {
     enabled: true,
-    autoInjectPrompt: true,
-    autoOpenOnDirectorTag: true,
-    era: 'auto',
-    theme: 'dark',
+    injectDirectorPrompt: true,
     showProtagonistSprite: false,
-    artStyle: 'auto',
-    allowNpcFallback: false,
     hideDirectorTagsInChat: true,
+    era: 'auto',
+    artStyle: 'auto',
     customBaseUrl: '',
-    externalPackUrl: '',
-    extraProtagonistAliases: '',
+    externalPackUrls: [],
+    activePackId: 'douluo-builtin',
 };
 
 function buildDirectorPromptText() {
     return `<gal_director_protocol>
-你在撰写正常叙事与对话时，只需在场景切换、角色出场、神情变化或换装的瞬间，于对应段落前插入一行极简中文导演指令（方括号单独成行），正文照常抒写，绝不向读者解释指令。
+在每轮正文开头及场景/人物变化处，使用简洁方括号指令控制背景与立绘，前端会自动解析并隐藏指令，正文照常流畅书写：
 
-可用指令：
-1. [背景: 地点名, 时段] — 仅在真实转换场景或时段变化时输出；时段从 清晨/日间/黄昏/夜晚/雨雪/微光 中选。
-2. [登场: 角色名, 槽位, 服装, 表情, 阶段] — 槽位用 左/中/右（最多同时 3 人，同槽新角色会自然顶替）；后三项可省略，按已换服装继承；跨时代/跨分组角色照常直接写原名登场。
-3. [表情: 角色名, 表情] — 仅切换当前场上角色神情（微笑/平静/开心/害羞/生气/委屈/惊讶/认真/战斗/得意/深情）。
-4. [换装: 角色名, 服装, 阶段] — 角色更换装束时输出（常服/校服/礼服/古风/军装/战斗/神装/正装/暗黑，或具体形态名如 外院新生绿校服/海神神装），换装后跨回合保持直至再次换装。
-5. [退场: 角色名] / [清场] — 角色离场或过场切黑时使用。
-6. [镜效: 震动/闪白/呼吸/微震] — 仅用于关键冲击瞬间。
-
-严守边界：
-- 仅在画面确实变化时发指令，不刷屏；未变化则不重复发 [背景] 或 [登场]。
-- 禁止使用英文文件名或图片路径；路人甲/无名杂兵不要发 [登场]。
-- 主角正常可用 [登场] 标注，前端默认隐藏主角立绘并由玩家自行决定是否开启。
+1. 切换背景（场景未变时不要重复输出）：
+   [背景:具体地点|时段=清晨/日间/黄昏/夜晚/雨雪/特殊]
+2. 人物登场（同屏最多 3 人，位=左/中/右）：
+   [登场:角色名|位=左/中/右|情=平静/微笑/开心/害羞/生气/委屈/惊讶/认真/战斗/得意/深情|装=常服/校服/礼服/古风/军装/战斗/神装/正装/暗黑|阶=幼年/少年/青年/成年/巅峰]
+   - 只有真正出现在眼前且参与互动的角色才写 [登场]，远处路人或仅被提及者严禁登场。
+   - 若为玩家主角本人，请加 |主角=是（前端默认隐藏主角立绘，由玩家手动决定是否显示）。
+3. 切换表情（人物已在场时仅换神情）：
+   [表情:角色名|情=害羞]
+4. 人物换装 / 成长换期（会自动记住并持续生效，直到下次换装）：
+   [换装:角色名|装=礼服|阶=青年]
+5. 退场与清场：[退场:角色名] / [清场]
+6. 镜效（可选）：[镜效:震动]
 </gal_director_protocol>`;
 }
 
-function isProtocolActiveInPreset(ctx) {
-    try {
-        const prompts = ctx?.chatCompletionSettings?.prompts;
-        const orders = ctx?.chatCompletionSettings?.prompt_order;
-        if (!Array.isArray(prompts)) return false;
-        const enabledIds = new Set();
-        if (Array.isArray(orders)) {
-            for (const group of orders) {
-                for (const item of group?.order || []) {
-                    if (item?.enabled && item?.identifier) enabledIds.add(item.identifier);
-                }
-            }
-        }
-        return prompts.some((p) => {
-            if (!p || typeof p.content !== 'string') return false;
-            if (!p.content.includes('<gal_director_protocol>')) return false;
-            if (enabledIds.size > 0 && p.identifier) return enabledIds.has(p.identifier);
-            return p.enabled !== false;
-        });
-    } catch {
-        return false;
-    }
-}
-
-const LAUNCHER_ICON = `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="3"/><circle cx="9" cy="10" r="2"/><path d="M21 16l-5-5-4 4-2-2-6 5"/></svg>`;
-
 function getStContext() {
-    if (typeof globalThis.SillyTavern?.getContext === 'function') {
-        return globalThis.SillyTavern.getContext();
-    }
-    return null;
+    return typeof window !== 'undefined' && window.SillyTavern?.getContext
+        ? window.SillyTavern.getContext()
+        : null;
 }
 
-async function loadCatalogJson() {
-    const url = new URL('../data/catalog.json', import.meta.url);
-    const res = await fetch(url);
-    if (!res.ok) {
-        throw new Error(`[${EXTENSION_ID}] Failed to load catalog.json (${res.status})`);
-    }
-    return res.json();
+function escapeHtml(s) {
+    return String(s ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
 }
 
-export async function mountSillyTavernAdapter() {
+function readEffectiveEra(settings, ctx) {
+    if (settings.era && /^D[1-4]$/i.test(settings.era)) return settings.era.toUpperCase();
+    try {
+        const cardState = window.DouluoRuntime?.getState?.() || window.DouluoStateStore?.getState?.();
+        if (cardState?.era && /^D[1-4]$/i.test(cardState.era)) return cardState.era.toUpperCase();
+    } catch {}
+    try {
+        const chat = Array.isArray(ctx?.chat) ? ctx.chat : [];
+        for (let i = chat.length - 1; i >= Math.max(0, chat.length - 12); i--) {
+            const text = String(chat[i]?.mes || '');
+            const m = text.match(/\[(?:纪元|时代|era)[:：\s]*(D[1-4])\]/i)
+                || text.match(/"era"\s*:\s*"(D[1-4])"/i);
+            if (m) return m[1].toUpperCase();
+        }
+    } catch {}
+    return 'D1';
+}
+
+export async function mountSillyTavernExtension({ baseUrl }) {
     const ctx = getStContext();
     if (!ctx) {
-        console.warn(`[${EXTENSION_ID}] SillyTavern.getContext() not available; skipping ST adapter mount.`);
+        console.warn(`[${EXTENSION_ID}] SillyTavern.getContext() unavailable.`);
         return null;
     }
 
-    const builtinCatalog = await loadCatalogJson();
+    const cleanups = [];
 
-    // Initialize namespaced extension settings cleanly
-    ctx.extensionSettings = ctx.extensionSettings || {};
-    ctx.extensionSettings[EXTENSION_ID] = {
-        ...DEFAULT_EXT_SETTINGS,
-        ...(ctx.extensionSettings[EXTENSION_ID] || {}),
+    // 1) Load local manifest & built-in structured catalog
+    const manifest = (await readLocalManifest(baseUrl)) || {
+        version: '1.2.0',
+        homePage: 'https://github.com/kwer615/douluo-gal-engine',
     };
-    const settings = ctx.extensionSettings[EXTENSION_ID];
+    const extensionName = detectExtensionNameFromUrl(baseUrl, `third-party/${EXTENSION_ID}`);
 
-    const matcher = new AssetMatcher(builtinCatalog, {
-        packId: 'douluo',
-        packName: '斗罗纪元',
+    const catalogUrl = new URL('./data/catalog.json', baseUrl).href;
+    const res = await fetch(catalogUrl, { cache: 'no-cache' });
+    if (!res.ok) {
+        throw new Error(`[${EXTENSION_ID}] Failed to load catalog.json (${res.status})`);
+    }
+    const builtinCatalog = await res.json();
+
+    // 2) Settings namespace
+    const extSettings = ctx.extensionSettings || (ctx.extensionSettings = {});
+    if (!extSettings[EXTENSION_ID] || typeof extSettings[EXTENSION_ID] !== 'object') {
+        extSettings[EXTENSION_ID] = {};
+    }
+    const settings = Object.assign({}, DEFAULT_EXT_SETTINGS, extSettings[EXTENSION_ID]);
+    extSettings[EXTENSION_ID] = settings;
+    if (!Array.isArray(settings.externalPackUrls)) settings.externalPackUrls = [];
+
+    const saveSettings = () => {
+        extSettings[EXTENSION_ID] = settings;
+        try { ctx.saveSettingsDebounced?.(); } catch {}
+    };
+
+    // 3) PackRegistry + AssetMatcher + GalStageState + AssetsBridge
+    const registry = new PackRegistry(builtinCatalog, {
+        id: 'douluo-builtin',
+        name: '斗罗纪元图库',
+    });
+
+    for (const extUrl of settings.externalPackUrls) {
+        try {
+            await registry.loadFromUrl(extUrl);
+        } catch {}
+    }
+    if (settings.activePackId) {
+        registry.setActivePack(settings.activePackId);
+    }
+
+    const matcher = new AssetMatcher(registry.getActiveCatalog(), {
+        baseUrl: settings.customBaseUrl || undefined,
+    });
+
+    const directorState = new GalStageState(matcher, {
+        enabled: settings.enabled,
+        era: readEffectiveEra(settings, ctx),
+        showProtagonistSprite: Boolean(settings.showProtagonistSprite),
+        artStyle: settings.artStyle,
+        allowNpcFallback: false,
+        hideDirectorTagsInChat: settings.hideDirectorTagsInChat,
         customBaseUrl: settings.customBaseUrl,
     });
-    const state = new GalStageState(matcher, settings);
-
-    const loadExternalPackByUrl = async (url) => {
-        try {
-            const res = await fetch(url);
-            if (!res.ok) return { ok: false, error: `HTTP ${res.status}` };
-            const json = await res.json();
-            if (!json || typeof json !== 'object' || (!json.sprites && !json.backgrounds)) {
-                return { ok: false, error: 'JSON 缺少 sprites 或 backgrounds 字段' };
-            }
-            const name = json.packName || json.name || '外部图包';
-            matcher.setCatalog(json, { id: json.packId || 'external', name });
-            settings.externalPackUrl = url;
-            settings.era = 'auto';
-            state.updateSettings({ era: 'auto' });
-            saveSettings();
-            replayFromCurrentChat();
-            return { ok: true, name };
-        } catch (err) {
-            return { ok: false, error: err?.message || '网络错误' };
-        }
-    };
-
-    const resetBuiltinPack = async () => {
-        matcher.setCatalog(builtinCatalog, { id: 'douluo', name: '斗罗纪元' });
-        settings.externalPackUrl = '';
-        saveSettings();
-        replayFromCurrentChat();
-    };
 
     const syncProtagonistNames = () => {
         const curCtx = getStContext() || ctx;
-        const extras = String(settings.extraProtagonistAliases || '')
-            .split(/[,，、\s]+/)
-            .map((s) => s.trim())
-            .filter(Boolean);
-        state.setProtagonistNames([curCtx.name1, ...extras]);
+        const names = [];
+        if (curCtx.name1) names.push(curCtx.name1);
+        try {
+            const pName = window.DouluoRuntime?.getState?.()?.player?.name;
+            if (pName) names.push(pName);
+        } catch {}
+        directorState.setProtagonistNames(names);
     };
     syncProtagonistNames();
 
-    const syncDirectorPromptInjection = () => {
+    const assetsBridge = createAssetsBridge({ matcher, state: directorState, registry });
+
+    // 4) Director Prompt Injection via official SillyTavern setExtensionPrompt
+    const syncDirectorPrompt = () => {
         const curCtx = getStContext() || ctx;
-        if (typeof curCtx?.setExtensionPrompt !== 'function') return;
-        const providedByPreset = isProtocolActiveInPreset(curCtx);
-        const promptValue = (settings.enabled && settings.autoInjectPrompt && !providedByPreset)
-            ? buildDirectorPromptText()
-            : '';
-        // extension_prompt_types.IN_CHAT = 1, depth = 1, scan = false, extension_prompt_roles.SYSTEM = 0
+        if (typeof curCtx.setExtensionPrompt !== 'function') return;
+        const shouldInject = Boolean(settings.enabled && settings.injectDirectorPrompt);
+        const pos = curCtx.extension_prompt_types?.IN_CHAT ?? 1;
+        const role = curCtx.extension_prompt_roles?.SYSTEM ?? 0;
         try {
-            curCtx.setExtensionPrompt(DIRECTOR_PROMPT_KEY, promptValue, 1, 1, false, 0);
+            curCtx.setExtensionPrompt(
+                DIRECTOR_PROMPT_KEY,
+                shouldInject ? buildDirectorPromptText() : '',
+                pos,
+                2,
+                false,
+                role
+            );
         } catch {}
     };
-
-    const cleanups = [];
-    syncDirectorPromptInjection();
+    syncDirectorPrompt();
     cleanups.push(() => {
         const curCtx = getStContext() || ctx;
-        try { curCtx?.setExtensionPrompt?.(DIRECTOR_PROMPT_KEY, '', 1, 1, false, 0); } catch {}
+        try { curCtx.setExtensionPrompt?.(DIRECTOR_PROMPT_KEY, '', 1, 2, false, 0); } catch {}
     });
-    let isOpen = false;
 
-    // 1) Overlay host container
-    const hostEl = document.createElement('div');
-    hostEl.id = 'dge-overlay-host';
-    hostEl.className = 'dge-overlay-host';
-    document.body.appendChild(hostEl);
-    cleanups.push(() => hostEl.remove());
+    // 5) GitHub Updater bridge
+    let updateInfo = null;
+    let stageInst = null;
+    let panelRoot = null;
 
-    // 2) Floating launcher toggle button
-    const launcherBtn = document.createElement('button');
-    launcherBtn.type = 'button';
-    launcherBtn.id = 'dge-launcher-btn';
-    launcherBtn.className = 'dge-launcher-btn';
-    launcherBtn.title = '打开 Gal 舞台';
-    launcherBtn.innerHTML = LAUNCHER_ICON;
-    document.body.appendChild(launcherBtn);
-    cleanups.push(() => launcherBtn.remove());
-
-    const saveSettings = () => {
-        try {
-            const curCtx = getStContext() || ctx;
-            curCtx.saveSettingsDebounced?.();
-        } catch {}
-    };
-
-    const setOpen = (next) => {
-        isOpen = Boolean(next);
-        hostEl.classList.toggle('is-open', isOpen);
-        if (isOpen) {
-            replayFromCurrentChat();
-            renderer.render();
+    const refreshPanelUpdateUi = (statusText = '') => {
+        if (!panelRoot) return;
+        const badgeEl = panelRoot.querySelector('[data-dge-st-version]');
+        const msgEl = panelRoot.querySelector('[data-dge-st-status]');
+        const upBtn = panelRoot.querySelector('[data-dge-st-update]');
+        if (badgeEl) {
+            badgeEl.textContent = updateInfo?.hasUpdate
+                ? `v${manifest.version} → 新版 v${updateInfo.remoteVersion}`
+                : `v${manifest.version}`;
+            badgeEl.classList.toggle('is-new', Boolean(updateInfo?.hasUpdate));
+        }
+        if (upBtn) {
+            upBtn.classList.toggle('is-primary', Boolean(updateInfo?.hasUpdate));
+        }
+        if (msgEl && statusText) {
+            msgEl.textContent = statusText;
         }
     };
 
-    const onLauncherClick = () => setOpen(!isOpen);
-    launcherBtn.addEventListener('click', onLauncherClick);
-    cleanups.push(() => launcherBtn.removeEventListener('click', onLauncherClick));
+    const updater = {
+        checkUpdate: async () => {
+            const info = await checkRemoteUpdate({
+                localVersion: manifest.version,
+                repoUrl: manifest.homePage,
+            });
+            updateInfo = info;
+            stageInst?.setUpdateInfo?.(info);
+            refreshPanelUpdateUi(
+                info.ok
+                    ? (info.hasUpdate ? `发现新版本 v${info.remoteVersion}，可点击「一键更新」` : '已是最新版本')
+                    : (info.error || '更新检测失败')
+            );
+            return info;
+        },
+        performUpdate: async () => {
+            const curCtx = getStContext() || ctx;
+            refreshPanelUpdateUi('正在通过酒馆拉取最新更新…');
+            const result = await performSillyTavernUpdate({
+                extensionName,
+                getRequestHeaders: curCtx.getRequestHeaders,
+            });
+            refreshPanelUpdateUi(result.message);
+            if (result.ok && !result.isUpToDate) {
+                setTimeout(() => {
+                    try { window.location.reload(); } catch {}
+                }, 900);
+            }
+            return result;
+        },
+    };
 
-    // 3) Mount renderer inside overlay host
-    const renderer = new GalStageRenderer(hostEl, state, matcher, {
-        onSettingsChange(patch) {
+    // 6) Settings bridge shared between Stage Settings drawer & ST Extensions panel
+    const settingsBridge = {
+        version: manifest.version,
+        getSettings: () => ({ ...settings }),
+        updateSettings: (patch = {}) => {
             Object.assign(settings, patch);
-            syncDirectorPromptInjection();
             saveSettings();
-            syncSettingsPanel();
+            if (patch.customBaseUrl !== undefined) {
+                matcher.setBaseUrl(settings.customBaseUrl);
+                directorState.updateSettings({ customBaseUrl: settings.customBaseUrl });
+            }
+            if (patch.showProtagonistSprite !== undefined) {
+                directorState.updateSettings({ showProtagonistSprite: Boolean(settings.showProtagonistSprite) });
+            }
             if (patch.hideDirectorTagsInChat !== undefined) {
+                directorState.updateSettings({ hideDirectorTagsInChat: Boolean(settings.hideDirectorTagsInChat) });
                 cleanVisibleChatTags();
             }
-            if (patch.era !== undefined || patch.artStyle !== undefined) {
-                replayFromCurrentChat();
+            if (patch.injectDirectorPrompt !== undefined || patch.enabled !== undefined) {
+                syncDirectorPrompt();
+            }
+            const toggleEl = document.getElementById('douluo-gal-mode-toggle');
+            if (toggleEl) {
+                toggleEl.style.display = settings.enabled ? '' : 'none';
+            }
+            if (!settings.enabled && stageInst?.isOpen?.()) {
+                stageInst.close();
             }
         },
-        onLoadPackUrl(url) {
-            return loadExternalPackByUrl(url);
+        usePack: (packId) => {
+            if (!registry.setActivePack(packId)) return false;
+            settings.activePackId = packId;
+            saveSettings();
+            matcher.setCatalog(registry.getActiveCatalog());
+            return true;
         },
-        onResetBuiltinPack() {
-            return resetBuiltinPack();
-        },
-        onReloadStage() {
-            syncDirectorPromptInjection();
-            replayFromCurrentChat();
-            renderer.render();
-        },
-        isProtocolProvidedByPreset() {
-            return isProtocolActiveInPreset(getStContext() || ctx);
-        },
-        onClose() {
-            setOpen(false);
-        },
-        onSendInput(text) {
-            // Submit through SillyTavern's standard chat textarea + send button cleanly
-            const textarea = document.getElementById('send_textarea');
-            const sendBtn = document.getElementById('send_but');
-            if (textarea && sendBtn) {
-                textarea.value = text;
-                textarea.dispatchEvent(new Event('input', { bubbles: true }));
-                sendBtn.click();
+        removePack: (packId) => {
+            const target = registry.listPacks().find((p) => p.id === packId);
+            if (!registry.removePack(packId)) return false;
+            if (target?.url) {
+                settings.externalPackUrls = settings.externalPackUrls.filter((u) => u !== target.url);
             }
+            settings.activePackId = registry.activePackId;
+            saveSettings();
+            matcher.setCatalog(registry.getActiveCatalog());
+            return true;
         },
-    });
-    cleanups.push(() => renderer.destroy());
+        addPackUrl: async (url) => {
+            const loaded = await registry.loadFromUrl(url);
+            if (!loaded.ok) return loaded;
+            if (!settings.externalPackUrls.includes(url)) {
+                settings.externalPackUrls.push(url);
+            }
+            settings.activePackId = loaded.id;
+            saveSettings();
+            matcher.setCatalog(registry.getActiveCatalog());
+            return loaded;
+        },
+    };
 
-    if (settings.externalPackUrl) {
-        loadExternalPackByUrl(settings.externalPackUrl).catch(() => {});
+    // 7) Mount the full crystal frosted-glass Gal Stage (ported directly from gal-stage.js)
+    const runtimeApi = {
+        getState: () => {
+            try {
+                const s = window.DouluoRuntime?.getState?.() || window.DouluoStateStore?.getState?.();
+                if (s && typeof s === 'object') return s;
+            } catch {}
+            return { era: directorState.era };
+        },
+    };
+
+    stageInst = mountGalStage(runtimeApi, {
+        assetsBridge,
+        directorState,
+        matcher,
+        registry,
+        updater,
+        settingsBridge,
+    });
+
+    if (!settings.enabled) {
+        const btn = document.getElementById('douluo-gal-mode-toggle');
+        if (btn) btn.style.display = 'none';
     }
 
-    // 4) Non-destructive visual tag stripper for ST #chat display
+    cleanups.push(() => {
+        try { stageInst?.destroy?.(); } catch {}
+    });
+
+    // 8) Strip director tags in SillyTavern main chat bubbles (display-only)
     const cleanVisibleChatTags = () => {
         if (!settings.hideDirectorTagsInChat) return;
-        const nodes = document.querySelectorAll('#chat .mes[is_user="false"] .mes_text');
+        const nodes = document.querySelectorAll('#chat .mes_text');
         nodes.forEach((node) => {
             if (node.dataset.dgeCleanedLen === String(node.innerHTML.length)) return;
-            const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
-            let cur;
-            while ((cur = walker.nextNode())) {
-                if (/[\[【]\s*(?:背景|场景|BG|登场|立绘|出场|CHAR|表情|神情|EXPR|换装|服装|穿搭|OUTFIT|退场|离场|HIDE|清场|CLEAR|特写|聚焦|FOCUS|镜效|特效|FX|纪元|时代|ERA)/i.test(cur.nodeValue || '')) {
-                    cur.nodeValue = stripDirectorTags(cur.nodeValue);
-                }
+            const raw = node.innerHTML;
+            if (!/[\[【]\s*(?:背景|场景|登场|出场|立绘|表情|神情|换装|着装|退场|离场|清场|镜效|特效|纪元|时代|bg|enter|expr|outfit|leave|clear|fx|era)/i.test(raw)) {
+                node.dataset.dgeCleanedLen = String(raw.length);
+                return;
             }
+            const cleaned = stripDirectorTags(raw, { streaming: false });
+            if (cleaned !== raw) node.innerHTML = cleaned;
             node.dataset.dgeCleanedLen = String(node.innerHTML.length);
         });
     };
 
-    // 5) Replay chat transcript from SillyTavern context
-    const replayFromCurrentChat = () => {
+    // 9) Sync director state & refresh stage from SillyTavern chat events
+    const syncFromChat = (resetIndex = true, loadOpts = {}) => {
+        if (!settings.enabled) return;
         const curCtx = getStContext() || ctx;
         syncProtagonistNames();
+        const era = readEffectiveEra(settings, curCtx);
+        if (directorState.era !== era) {
+            directorState.updateSettings({ era });
+        }
+
         const chatArr = Array.isArray(curCtx.chat) ? curCtx.chat : [];
         const normalized = chatArr
             .filter((m) => m && !m.is_system)
@@ -288,25 +370,14 @@ export async function mountSillyTavernAdapter() {
                 name: m.name || '',
                 text: String(m.mes || ''),
             }));
-
-        const snap = state.replayTranscript(normalized);
-        renderer.render();
+        directorState.replayTranscript(normalized);
         cleanVisibleChatTags();
 
-        if (
-            settings.enabled
-            && settings.autoOpenOnDirectorTag
-            && !isOpen
-            && state.lastCommands.length > 0
-        ) {
-            isOpen = true;
-            hostEl.classList.add('is-open');
-            renderer.render();
+        if (stageInst?.isOpen?.()) {
+            stageInst.refresh(resetIndex, loadOpts);
         }
-        return snap;
     };
 
-    // 6) Subscribe to official SillyTavern eventSource events with paired off() cleanup
     const eventSource = ctx.eventSource;
     const ev = ctx.event_types || {};
     const bindStEvent = (eventName, handler) => {
@@ -319,113 +390,111 @@ export async function mountSillyTavernAdapter() {
     };
 
     let streamTimer = null;
-    const scheduleSync = () => {
-        if (!settings.enabled) return;
-        requestAnimationFrame(() => {
-            replayFromCurrentChat();
-            syncDirectorPromptInjection();
-        });
+    const onGenStart = () => {
+        if (!settings.enabled || !stageInst?.isOpen?.()) return;
+        stageInst.setGenerating?.(true, 'AI 正在演绎本幕剧情…');
     };
-
-    const onStreamToken = (chunk) => {
-        if (!settings.enabled || !isOpen) return;
-        if (streamTimer) return;
+    const onGenEnd = () => {
+        if (streamTimer) { clearTimeout(streamTimer); streamTimer = null; }
+        stageInst?.setGenerating?.(false);
+        requestAnimationFrame(() => syncFromChat(false, { streaming: false }));
+    };
+    const onStreamToken = () => {
+        if (!settings.enabled || !stageInst?.isOpen?.() || streamTimer) return;
         streamTimer = setTimeout(() => {
             streamTimer = null;
-            const curCtx = getStContext() || ctx;
-            const chatArr = Array.isArray(curCtx.chat) ? curCtx.chat : [];
-            const last = chatArr.length ? chatArr[chatArr.length - 1] : null;
-            const rawText = (typeof chunk === 'string' && chunk.length > 0)
-                ? chunk
-                : String(last?.mes || '');
-            if (rawText) {
-                state.applyStreamingText(rawText);
-                renderer.render();
-            }
-        }, 120);
+            syncFromChat(false, { streaming: true });
+        }, 140);
     };
     cleanups.push(() => {
-        if (streamTimer) {
-            clearTimeout(streamTimer);
-            streamTimer = null;
-        }
+        if (streamTimer) { clearTimeout(streamTimer); streamTimer = null; }
     });
 
-    bindStEvent(ev.CHAT_CHANGED, scheduleSync);
-    bindStEvent(ev.MESSAGE_RECEIVED, scheduleSync);
-    bindStEvent(ev.MESSAGE_EDITED, scheduleSync);
-    bindStEvent(ev.MESSAGE_SWIPED, scheduleSync);
-    bindStEvent(ev.MESSAGE_DELETED, scheduleSync);
-    bindStEvent(ev.GENERATION_ENDED, scheduleSync);
+    bindStEvent(ev.CHAT_CHANGED, () => requestAnimationFrame(() => { syncDirectorPrompt(); syncFromChat(true); }));
+    bindStEvent(ev.MESSAGE_RECEIVED, () => requestAnimationFrame(() => syncFromChat(true)));
+    bindStEvent(ev.MESSAGE_EDITED, () => requestAnimationFrame(() => syncFromChat(false)));
+    bindStEvent(ev.MESSAGE_SWIPED, () => requestAnimationFrame(() => syncFromChat(true)));
+    bindStEvent(ev.MESSAGE_DELETED, () => requestAnimationFrame(() => syncFromChat(true)));
+    bindStEvent(ev.GENERATION_STARTED, onGenStart);
+    bindStEvent(ev.GENERATION_ENDED, onGenEnd);
+    bindStEvent(ev.GENERATION_STOPPED, onGenEnd);
     bindStEvent(ev.STREAM_TOKEN_RECEIVED, onStreamToken);
 
-    // 7) Mount slim 2-item settings entry into SillyTavern Extensions Drawer
-    //    (All player-facing settings live inside the Gal Stage's own frosted-glass ⚙ Settings drawer)
-    let panelRoot = null;
-    const syncSettingsPanel = () => {
-        if (!panelRoot) return;
-        const enabledInput = panelRoot.querySelector('[data-setting="enabled"]');
-        if (enabledInput) enabledInput.checked = Boolean(settings.enabled);
-    };
-
-    const settingsHost = document.getElementById('extensions_settings2') || document.getElementById('extensions_settings');
-    if (settingsHost) {
+    // 10) Mount compact SillyTavern Extensions Panel entry (with Check Update & One-Click Update)
+    const stPanelContainer = document.getElementById('extensions_settings2')
+        || document.getElementById('extensions_settings');
+    if (stPanelContainer) {
         panelRoot = document.createElement('div');
-        panelRoot.id = 'dge-extension-settings';
-        panelRoot.className = 'inline-drawer';
+        panelRoot.className = 'dge-st-card';
         panelRoot.innerHTML = `
-            <div class="inline-drawer-toggle inline-drawer-header">
-                <b>Gal 导演引擎</b>
-                <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
-            </div>
-            <div class="inline-drawer-content">
-                <div class="dge-st-settings">
-                    <label class="dge-st-row"><span>启用 Gal 舞台</span><input type="checkbox" data-setting="enabled" /></label>
-                    <button type="button" class="menu_button dge-st-open-btn" data-action="open-stage">打开 Gal 舞台</button>
+            <div class="inline-drawer">
+                <div class="inline-drawer-toggle inline-drawer-header">
+                    <b>Gal 导演引擎</b>
+                    <span class="dge-st-badge" data-dge-st-version>v${escapeHtml(manifest.version)}</span>
+                    <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
+                </div>
+                <div class="inline-drawer-content">
+                    <div class="dge-st-row">
+                        <label class="checkbox_label">
+                            <input type="checkbox" data-dge-st-enabled ${settings.enabled ? 'checked' : ''} />
+                            <span>启用 Gal 舞台</span>
+                        </label>
+                    </div>
+                    <div class="dge-st-row">
+                        <label class="checkbox_label">
+                            <input type="checkbox" data-dge-st-prompt ${settings.injectDirectorPrompt ? 'checked' : ''} />
+                            <span>自动注入导演指令提示词</span>
+                        </label>
+                    </div>
+                    <div class="dge-st-actions">
+                        <button type="button" class="menu_button dge-st-btn" data-dge-st-open>打开 Gal 舞台</button>
+                        <button type="button" class="menu_button dge-st-btn" data-dge-st-check>检测更新</button>
+                        <button type="button" class="menu_button dge-st-btn" data-dge-st-update>一键更新</button>
+                    </div>
+                    <div class="dge-st-status" data-dge-st-status>悬浮「Gal 舞台」按钮支持自由拖动，全部换装/图包设置在舞台右上角 ⚙ 面板内。</div>
                 </div>
             </div>
         `;
-        settingsHost.appendChild(panelRoot);
-        syncSettingsPanel();
-        cleanups.push(() => panelRoot.remove());
+        stPanelContainer.appendChild(panelRoot);
+        cleanups.push(() => panelRoot?.remove());
 
-        const onPanelChange = (e) => {
-            const el = e.target.closest('[data-setting]');
-            if (!el) return;
-            const key = el.dataset.setting;
-            settings[key] = el.type === 'checkbox' ? el.checked : el.value;
-            state.updateSettings(settings);
-            syncDirectorPromptInjection();
-            saveSettings();
-            launcherBtn.style.display = settings.enabled ? 'inline-flex' : 'none';
-            renderer.render();
-        };
-        const onPanelClick = (e) => {
-            if (e.target.closest('[data-action="open-stage"]')) setOpen(true);
-        };
-        panelRoot.addEventListener('change', onPanelChange);
-        panelRoot.addEventListener('click', onPanelClick);
-        cleanups.push(() => {
-            panelRoot.removeEventListener('change', onPanelChange);
-            panelRoot.removeEventListener('click', onPanelClick);
+        panelRoot.querySelector('[data-dge-st-enabled]')?.addEventListener('change', (e) => {
+            settingsBridge.updateSettings({ enabled: Boolean(e.target.checked) });
+        });
+        panelRoot.querySelector('[data-dge-st-prompt]')?.addEventListener('change', (e) => {
+            settingsBridge.updateSettings({ injectDirectorPrompt: Boolean(e.target.checked) });
+        });
+        panelRoot.querySelector('[data-dge-st-open]')?.addEventListener('click', () => {
+            stageInst?.open?.();
+        });
+        panelRoot.querySelector('[data-dge-st-check]')?.addEventListener('click', () => {
+            updater.checkUpdate();
+        });
+        panelRoot.querySelector('[data-dge-st-update]')?.addEventListener('click', () => {
+            updater.performUpdate();
         });
     }
 
-    launcherBtn.style.display = settings.enabled ? 'inline-flex' : 'none';
+    // Initial sync + silent background GitHub update check
+    requestAnimationFrame(() => syncFromChat(true));
+    const updateTimer = setTimeout(() => {
+        updater.checkUpdate().catch(() => {});
+    }, 2000);
+    cleanups.push(() => clearTimeout(updateTimer));
 
     return {
-        extensionId: EXTENSION_ID,
-        state,
+        stage: stageInst,
+        directorState,
         matcher,
-        renderer,
-        open: () => setOpen(true),
-        close: () => setOpen(false),
-        replay: replayFromCurrentChat,
-        dispose() {
-            for (let i = cleanups.length - 1; i >= 0; i--) {
-                try { cleanups[i](); } catch {}
+        registry,
+        updater,
+        open: () => stageInst?.open?.(),
+        close: () => stageInst?.close?.(),
+        dispose: () => {
+            while (cleanups.length) {
+                const fn = cleanups.pop();
+                try { fn(); } catch {}
             }
-            cleanups.length = 0;
         },
     };
 }

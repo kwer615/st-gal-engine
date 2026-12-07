@@ -223,6 +223,54 @@ test('facing auto-mirror keeps left/right characters looking inward', () => {
     }
 });
 
+import { PackRegistry } from '../core/packs.js';
+import { createAssetsBridge } from '../core/assets-bridge.js';
+import { compareVersions, parseGitHubRepo, detectExtensionNameFromUrl } from '../core/updater.js';
+
+test('updater version comparison, GitHub repo parser & extension name detector work', () => {
+    assert.equal(compareVersions('1.2.0', '1.1.0'), 1);
+    assert.equal(compareVersions('1.2.0', '1.2.0'), 0);
+    assert.equal(compareVersions('1.2.0', '1.3.0'), -1);
+    assert.deepEqual(parseGitHubRepo('https://github.com/kwer615/douluo-gal-engine'), {
+        owner: 'kwer615',
+        repo: 'douluo-gal-engine',
+    });
+    assert.equal(
+        detectExtensionNameFromUrl('http://127.0.0.1:8000/scripts/extensions/third-party/douluo-gal-engine/index.js'),
+        'third-party/douluo-gal-engine'
+    );
+});
+
+test('assetsBridge connects 7D matcher + directorState + protagonist default OFF + fallback bg', () => {
+    const registry = new PackRegistry(catalog);
+    const matcher = new AssetMatcher(registry.getActiveCatalog());
+    const state = new GalStageState(matcher, { era: 'D1' });
+    const bridge = createAssetsBridge({ matcher, state, registry });
+
+    // Non-empty background fallback even when location is empty (prevents empty black stage!)
+    const defBg = bridge.resolveBackground({ era: 'D1', location: '', allowEraDefault: true });
+    assert.ok(defBg && defBg.url, 'must provide a real default era backdrop so stage is never blank');
+
+    // Director [背景] overrides narrative fallback
+    state.applyMessage('[背景:史莱克学院|时段=夜晚]\n[登场:小舞|位=右|装=校服|情=开心]');
+    const dirBg = bridge.resolveBackground({ era: 'D1', location: '' });
+    assert.ok(dirBg && dirBg.url);
+    assert.match(dirBg.label, /史莱克/);
+
+    // Sprite matching honors director wardrobe + mood + facing auto-mirror
+    const xw = bridge.resolveSprite({ name: '小舞', era: 'D1', emotion: '害羞', facingHint: 'left' });
+    assert.ok(xw && xw.url, '小舞 must resolve through 7D matcher');
+    assert.equal(xw.canonicalName, '小舞');
+
+    // Protagonist sprite defaults OFF in core/stage.js
+    const stageSrc = fs.readFileSync(path.join(EXT_ROOT, 'core/stage.js'), 'utf8');
+    assert.match(stageSrc, /function getDefaultUserSpriteConfig\(\)[\s\S]*?enabled:\s*false,/);
+    assert.match(stageSrc, /enabled:\s*parsed\.enabled === true,/);
+    assert.match(stageSrc, /dge_launcher_pos_v1/, 'draggable floating launcher must persist position');
+    assert.match(stageSrc, /data-gal-wardrobe/, 'wardrobe icon must exist in top-right toolbar');
+    assert.match(stageSrc, /data-gal-settings/, 'settings & updater icon must exist in top-right toolbar');
+});
+
 test('zero Tavern Helper / JS-Slash-Runner coupling in executable plugin code', () => {
     const filesToCheck = [
         'index.js',
@@ -230,6 +278,10 @@ test('zero Tavern Helper / JS-Slash-Runner coupling in executable plugin code', 
         'core/protocol.js',
         'core/matcher.js',
         'core/state.js',
+        'core/packs.js',
+        'core/updater.js',
+        'core/assets-bridge.js',
+        'core/stage.js',
         'core/renderer.js',
     ];
     for (const rel of filesToCheck) {
