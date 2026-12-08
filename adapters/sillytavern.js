@@ -337,7 +337,26 @@ export async function mountSillyTavernExtension({ baseUrl } = {}) {
         },
     };
 
-    let isCurrentlyGenerating = false;
+    // Live source of truth for SillyTavern's native Send/Stop button state:
+    // public/script.js activateSendButtons / deactivateSendButtons strictly toggle:
+    //   1) document.body.dataset.generating = 'true' (deleted on activateSendButtons)
+    //   2) #mes_stop style.display = 'flex' / 'none'
+    const readHostUiGenerating = () => {
+        try {
+            if (document?.body?.dataset?.generating === 'true') return true;
+            const stopEl = document?.getElementById?.('mes_stop');
+            if (stopEl) {
+                const inlineDisp = String(stopEl.style?.display || '').trim().toLowerCase();
+                if (inlineDisp && inlineDisp !== 'none') return true;
+                if (inlineDisp === 'none') return false;
+                const cs = window.getComputedStyle?.(stopEl);
+                if (cs) return cs.display !== 'none' && cs.visibility !== 'hidden';
+            }
+        } catch {}
+        return false;
+    };
+
+    let isCurrentlyGenerating = readHostUiGenerating();
 
     stageInst = mountGalStage(runtimeApi, {
         assetsBridge,
@@ -346,7 +365,7 @@ export async function mountSillyTavernExtension({ baseUrl } = {}) {
         registry,
         updater,
         settingsBridge,
-        isHostGenerating: () => isCurrentlyGenerating,
+        isHostGenerating: () => readHostUiGenerating(),
     });
 
     if (!settings.enabled) {
@@ -511,9 +530,20 @@ export async function mountSillyTavernExtension({ baseUrl } = {}) {
             syncFromChat(false, { streaming: false });
         });
     };
-    const onGenStart = () => {
+    const syncGeneratingFromHostUi = (statusText = 'AI 正在演绎本幕剧情…') => {
+        const busy = readHostUiGenerating();
+        isCurrentlyGenerating = busy;
+        stageInst?.setGenerating?.(busy, busy ? statusText : '');
+        return busy;
+    };
+
+    const onGenStart = (type, genOpts, dryRun) => {
         if (!settings.enabled) return;
-        isCurrentlyGenerating = true;
+        // CRITICAL: SillyTavern emits GENERATION_STARTED even for dryRun (token counting) and quiet prompts!
+        // Those NEVER switch ST's send button to Stop and often never emit GENERATION_ENDED.
+        if (dryRun === true) return;
+        if (type === 'quiet' || genOpts?.quiet_prompt) return;
+
         latestStreamText = '';
         const curCtx = getStContext() || ctx;
         const chatArr = Array.isArray(curCtx?.chat) ? curCtx.chat : [];
@@ -521,8 +551,18 @@ export async function mountSillyTavernExtension({ baseUrl } = {}) {
             stageInst?.markUserTurnDispatched?.();
         }
         hideCompletedOpeningFloor();
-        // Always sync generating state even if stage is currently closed, so reopening reflects live ST status!
-        stageInst?.setGenerating?.(true, 'AI 正在演绎本幕剧情…');
+
+        // Only flip Gal to generating if ST actually enters generating state (survives slash-command abort / disconnected API)
+        if (readHostUiGenerating()) {
+            isCurrentlyGenerating = true;
+            stageInst?.setGenerating?.(true, 'AI 正在演绎本幕剧情…');
+        } else {
+            // ST calls deactivateSendButtons() asynchronously after GENERATION_STARTED; verify on next ticks
+            setTimeout(() => {
+                if (!settings.enabled) return;
+                syncGeneratingFromHostUi('AI 正在演绎本幕剧情…');
+            }, 120);
+        }
     };
     const onGenEnd = () => {
         isCurrentlyGenerating = false;
@@ -533,7 +573,9 @@ export async function mountSillyTavernExtension({ baseUrl } = {}) {
     };
     const onStreamToken = (chunkOrText) => {
         if (!settings.enabled) return;
-        isCurrentlyGenerating = true;
+        if (readHostUiGenerating()) {
+            isCurrentlyGenerating = true;
+        }
         if (typeof chunkOrText === 'string' && chunkOrText.length) {
             latestStreamText = chunkOrText;
         }
@@ -550,6 +592,32 @@ export async function mountSillyTavernExtension({ baseUrl } = {}) {
     cleanups.push(() => {
         if (streamTimer) { clearTimeout(streamTimer); streamTimer = null; }
     });
+
+    // Live observer on SillyTavern's native generating indicators (body[data-generating] & #mes_stop)
+    // Guarantees Gal send/stop button mirrors ST's native button 1:1 with zero drift.
+    if (typeof MutationObserver === 'function') {
+        const genUiObs = new MutationObserver(() => {
+            if (!settings.enabled) return;
+            const busy = readHostUiGenerating();
+            if (busy !== isCurrentlyGenerating) {
+                isCurrentlyGenerating = busy;
+                stageInst?.setGenerating?.(busy, busy ? 'AI 正在演绎本幕剧情…' : '');
+                if (!busy) {
+                    requestAnimationFrame(() => syncFromChat(false, { streaming: false, forceLatest: true }));
+                }
+            }
+        });
+        if (document.body) {
+            genUiObs.observe(document.body, { attributes: true, attributeFilter: ['data-generating'] });
+        }
+        const stopBtnEl = document.getElementById('mes_stop');
+        if (stopBtnEl) {
+            genUiObs.observe(stopBtnEl, { attributes: true, attributeFilter: ['style', 'class'] });
+        }
+        cleanups.push(() => {
+            try { genUiObs.disconnect(); } catch {}
+        });
+    }
 
     // Lightweight #chat observer: guarantees raw director tags never flash during streaming
     // and floor-0 opening frontend stays hidden even if SillyTavern re-renders the DOM.
@@ -579,10 +647,10 @@ export async function mountSillyTavernExtension({ baseUrl } = {}) {
         syncFromChat(true);
     }));
     bindStEvent(ev.MESSAGE_SENT, onMessageSent);
-    bindStEvent(ev.MESSAGE_RECEIVED, () => requestAnimationFrame(() => syncFromChat(true)));
-    bindStEvent(ev.MESSAGE_EDITED, () => requestAnimationFrame(() => syncFromChat(false)));
-    bindStEvent(ev.MESSAGE_SWIPED, () => requestAnimationFrame(() => syncFromChat(true)));
-    bindStEvent(ev.MESSAGE_DELETED, () => requestAnimationFrame(() => syncFromChat(true)));
+    bindStEvent(ev.MESSAGE_RECEIVED, () => requestAnimationFrame(() => syncFromChat(true, { streaming: false, forceLatest: true })));
+    bindStEvent(ev.MESSAGE_EDITED, () => requestAnimationFrame(() => syncFromChat(false, { streaming: false, forceLatest: true })));
+    bindStEvent(ev.MESSAGE_SWIPED, () => requestAnimationFrame(() => syncFromChat(true, { streaming: false, forceLatest: true })));
+    bindStEvent(ev.MESSAGE_DELETED, () => requestAnimationFrame(() => syncFromChat(true, { streaming: false, forceLatest: true })));
     bindStEvent(ev.GENERATION_STARTED, onGenStart);
     bindStEvent(ev.GENERATION_ENDED, onGenEnd);
     bindStEvent(ev.GENERATION_STOPPED, onGenEnd);

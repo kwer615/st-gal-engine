@@ -787,14 +787,19 @@ export function createGalStageEngine() {
             return { isOpening: true, openingHtml, scene: null, styles: [], choices: [], beats: [] };
         }
         const styles = [];
-        // 1) 先把合法的 <style>...</style> 抽离并净化进 styles[]，避免后续剥离代码时丢失样式美化，同时杜绝裸 CSS 泄漏进正文
-        const styleExtractedRaw = origRawStr.replace(/<style\b[^>]*>([\s\S]*?)<\/style\s*>/gi, (_, css) => {
+        // 1) 必须先剥离思维链(<Thought>等)与系统元标签，再抽离正文中的 <style>...</style>！
+        //    否则思维链里只要提到一次 `<style>` 就会跨过 `</Thought>` 吞掉闭合标签，导致整楼正文被误判为未闭合思维链清空！
+        const cotStrippedKeepStyle = stripNonProseBlocks(origRawStr, {
+            streaming: isStreaming,
+            keepStyleTag: true,
+            keepChoices: true,
+        });
+        // 2) 从已去除思维链的正文中抽离合法 <style>...</style> 并净化进 styles[]，避免丢失花字美化且杜绝裸 CSS 泄漏
+        const nonProseStripped = cotStrippedKeepStyle.replace(/<style\b[^>]*>([\s\S]*?)<\/style\s*>/gi, (_, css) => {
             const c = sanitizeMessageCss(css);
             if (c) styles.push(c);
             return '';
         });
-        // 2) 剥离思维链、系统元标签、代码块、未闭合/转义 <style> 与裸 CSS 规则，但先保留导演标签以便按拍提取 [背景] 与 [镜效]
-        const nonProseStripped = stripNonProseBlocks(styleExtractedRaw, { streaming: isStreaming, keepStyleTag: false });
         let sceneAnchorSeq = 0;
         let fxAnchorSeq = 0;
         const stagedScenes = new Map();
@@ -1141,7 +1146,10 @@ export function createGalStageEngine() {
                     continue;
                 }
             }
-            return { isOpening: false, openingHtml: '', scene: currentScene || scene, styles, choices, beats };
+            if (beats.length > 0 || choices.length > 0) {
+                return { isOpening: false, openingHtml: '', scene: currentScene || scene, styles, choices, beats };
+            }
+            // 若气泡解析器异常返回 0 拍但剥离后仍有正文，继续落入下方兜底轻量解析，绝不误报“内容为空”
         }
 
         // 兜底轻量解析（无 DouluoMessageBubbles 时）
@@ -6697,6 +6705,7 @@ html[data-gal-theme="dark"] textarea::placeholder {
             if (isOpeningOpen) closeOpening(true);
             const curLatestChoice = readLatestAssistantMessage({ allowOpeningFloor: false });
             pendingNewTurnBaselineIndex = Number.isInteger(curLatestChoice?.index) ? curLatestChoice.index : -1;
+            genDispatchGraceUntil = Date.now() + 1800;
             showWaitingDialogue(item.text, '命运推演中', '已发送');
             setGenerating(true, 'AI 正在演绎本幕剧情…');
             notifyStageGenStart('choice');
@@ -6714,8 +6723,20 @@ html[data-gal-theme="dark"] textarea::placeholder {
             }
             if (!sent) {
                 pendingNewTurnBaselineIndex = -1;
+                genDispatchGraceUntil = 0;
                 setGenerating(false);
                 refresh(false);
+            } else {
+                clearGenStartWatchdog();
+                genStartWatchdog = setTimeout(() => {
+                    genStartWatchdog = null;
+                    if (isGenerating && !isHostGeneratingNow()) {
+                        pendingNewTurnBaselineIndex = -1;
+                        genDispatchGraceUntil = 0;
+                        setGenerating(false);
+                        refresh(false, { forceLatest: true });
+                    }
+                }, 1800);
             }
         });
         stageEl.addEventListener('pointerdown', (e) => {
@@ -6793,26 +6814,74 @@ html[data-gal-theme="dark"] textarea::placeholder {
             } catch {}
         }
 
-        function isHostGeneratingNow() {
+        let hostGenObserver = null;
+        let genDispatchGraceUntil = 0;
+
+        function readDomHostGenerating() {
             try {
-                if (typeof options?.isHostGenerating === 'function' && options.isHostGenerating()) return true;
                 const hw = getHostWin() || root;
                 const hd = getHostDoc();
+                // SillyTavern 官方唯一权威生成态标记 (public/script.js: activateSendButtons / deactivateSendButtons):
+                // 1) document.body.dataset.generating === 'true'
+                // 2) #mes_stop 计算样式 display !== 'none' (开始生成设为 'flex'，结束设为 'none')
+                // 严禁把 #send_but.displayNone 当作生成中（ST 未连 API 时也带 displayNone）！
+                if (hd?.body?.dataset?.generating === 'true') return true;
+                const stopEl = hd?.getElementById?.('mes_stop');
+                if (stopEl) {
+                    const inlineDisp = String(stopEl.style?.display || '').trim().toLowerCase();
+                    if (inlineDisp && inlineDisp !== 'none') return true;
+                    if (inlineDisp === 'none') return false;
+                    const cs = hw?.getComputedStyle?.(stopEl);
+                    if (cs) {
+                        return cs.display !== 'none' && cs.visibility !== 'hidden';
+                    }
+                }
+                // 无原生 ST DOM（如纯单测环境）时再回退读取注入的回调或 streamingProcessor
+                if (typeof options?.isHostGenerating === 'function') {
+                    return Boolean(options.isHostGenerating());
+                }
                 if (hw?.is_send_press === true) return true;
                 const ctx = (hw?.SillyTavern || root?.SillyTavern)?.getContext?.();
-                if (ctx?.streamingProcessor && !ctx.streamingProcessor.isFinished) return true;
-                const stopEl = hd?.getElementById?.('mes_stop');
-                if (stopEl && !stopEl.classList?.contains?.('displayNone') && stopEl.style?.display !== 'none') {
-                    const cs = hw?.getComputedStyle?.(stopEl);
-                    if (!cs || (cs.display !== 'none' && cs.visibility !== 'hidden')) return true;
-                }
-                const sendEl = hd?.getElementById?.('send_but');
-                if (sendEl && (sendEl.classList?.contains?.('displayNone') || sendEl.style?.display === 'none')) {
-                    return true;
-                }
+                if (ctx?.streamingProcessor && !ctx.streamingProcessor.isFinished && !ctx.streamingProcessor.isStopped) return true;
             } catch {}
             return false;
         }
+
+        function isHostGeneratingNow() {
+            return readDomHostGenerating();
+        }
+
+        function syncButtonWithHostDom() {
+            const hostBusy = readDomHostGenerating();
+            if (hostBusy) {
+                if (!isGenerating) {
+                    setGenerating(true, 'AI 正在演绎本幕剧情…');
+                }
+                return;
+            }
+            // 刚在 Gal 内点击发送后的极短窗口（< 1.5s）等待酒馆异步切到 generating，过期后立刻以酒馆 DOM 为准回落发送态
+            if (isGenerating && Date.now() >= genDispatchGraceUntil) {
+                pendingNewTurnBaselineIndex = -1;
+                setGenerating(false);
+            }
+        }
+
+        // 实时镜像酒馆原生发送/停止按钮状态（body[data-generating] 与 #mes_stop），保证 100% 同步不卡红
+        try {
+            const hd = getHostDoc();
+            if (hd && typeof MutationObserver === 'function') {
+                hostGenObserver = new MutationObserver(() => {
+                    syncButtonWithHostDom();
+                });
+                if (hd.body) {
+                    hostGenObserver.observe(hd.body, { attributes: true, attributeFilter: ['data-generating'] });
+                }
+                const stopEl = hd.getElementById?.('mes_stop');
+                if (stopEl) {
+                    hostGenObserver.observe(stopEl, { attributes: true, attributeFilter: ['style', 'class'] });
+                }
+            }
+        } catch {}
 
         function submitGalInput() {
             const now = Date.now();
@@ -6822,6 +6891,7 @@ html[data-gal-theme="dark"] textarea::placeholder {
             if (isGenerating) {
                 // 若宿主实际早已停止生成但事件漏触发，先恢复状态再按本次输入正常发送，绝不卡死按钮
                 if (!isHostGeneratingNow()) {
+                    pendingNewTurnBaselineIndex = -1;
                     setGenerating(false);
                 } else {
                     clearGenStartWatchdog();
@@ -6844,6 +6914,7 @@ html[data-gal-theme="dark"] textarea::placeholder {
             // 记录发送前的最新 AI 楼层索引，并立刻切入清爽等待状态，绝不继续停留在上一条 AI 楼层！
             const curLatestBeforeSend = readLatestAssistantMessage({ allowOpeningFloor: false });
             pendingNewTurnBaselineIndex = Number.isInteger(curLatestBeforeSend?.index) ? curLatestBeforeSend.index : -1;
+            genDispatchGraceUntil = Date.now() + 1800;
             showWaitingDialogue(val, '命运推演中', val ? '已发送' : '续写中');
             setGenerating(true, val ? 'AI 正在演绎本幕剧情…' : 'AI 正在续写本幕剧情…');
             notifyStageGenStart('send');
@@ -6866,6 +6937,7 @@ html[data-gal-theme="dark"] textarea::placeholder {
 
             if (!dispatched) {
                 pendingNewTurnBaselineIndex = -1;
+                genDispatchGraceUntil = 0;
                 setGenerating(false);
                 refresh(false);
                 return;
@@ -6875,10 +6947,11 @@ html[data-gal-theme="dark"] textarea::placeholder {
                 genStartWatchdog = null;
                 if (isGenerating && !isHostGeneratingNow()) {
                     pendingNewTurnBaselineIndex = -1;
+                    genDispatchGraceUntil = 0;
                     setGenerating(false);
                     refresh(false, { forceLatest: true });
                 }
-            }, 8000);
+            }, 1800);
         }
 
         if (inputEl) {
@@ -7213,6 +7286,9 @@ html[data-gal-theme="dark"] textarea::placeholder {
             destroy: () => {
                 cancelAuto();
                 stopTyping();
+                clearGenStartWatchdog();
+                try { hostGenObserver?.disconnect?.(); } catch {}
+                hostGenObserver = null;
                 getHostDoc().removeEventListener('keydown', onKeyDown);
                 getHostDoc().removeEventListener('keyup', onKeyUp);
                 getHostDoc().removeEventListener('pointerdown', onHostHudPointerDown, true);

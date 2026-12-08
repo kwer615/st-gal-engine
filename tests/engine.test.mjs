@@ -373,4 +373,40 @@ test('v1.0.2 regressions: CSS leak filter, FX tags, BG semantics, non-destructiv
     assert.match(adapterSrc, /createTreeWalker/, 'cleanVisibleChatTags must use non-destructive TreeWalker');
     assert.doesNotMatch(adapterSrc, /function cleanVisibleChatTags[\s\S]{0,1200}innerHTML\s*=/, 'cleanVisibleChatTags must not destroy bubble event listeners via innerHTML');
     assert.match(adapterSrc, /presetAlreadyHasDirectorPrompt/, 'adapter must deduplicate director prompt when v3.0 preset is active');
+
+    // 4. Regression for v1.0.3: <Thought> mentioning `<style>` must NEVER eat `</Thought>` and wipe the real prose!
+    const { DouluoGalStage } = await import('../core/stage.js');
+    const trickyRealTurn = [
+        '<Thought>',
+        '【1. 场景与样式规划】紧接 <douluo_scene /> 后放置一个 `<style>` 块，定义 `.dl-ice-seal` 与 `.dl-last-words` 花字。',
+        '</Thought>',
+        '<douluo_scene time="联邦历待定（地球序幕·傍晚）" location="地球·出租屋与街口斑马线" weather="晚风微凉" stage="地球序幕·大运绝响" />',
+        '<style>',
+        '.dl-ice-seal { background: linear-gradient(90deg, #93c5fd, #fff); -webkit-background-clip: text; -webkit-text-fill-color: transparent; }',
+        '.dl-last-words { color: #cbd5e1; text-shadow: 0 2px 6px rgba(0,0,0,.4); }',
+        '</style>',
+        '',
+        '[背景:出租屋与街口斑马线|时段:傍晚]',
+        '',
+        '纸页翻动的轻响在十几平米的出租屋里停住，二十一岁的罹铭合上了手里那本大结局的封底。',
+        '',
+        '目光落在最后那段关于<span class="dl-ice-seal">永冻冰封</span>的铅字上，胸口闷得发堵。',
+        '',
+        '【罹铭】{<span class="dl-last-words">古月娜，再见了……</span>}',
+    ].join('\n');
+
+    const extracted = DouluoGalStage.extractBeats(trickyRealTurn, { streaming: false });
+    assert.ok(extracted.beats.length >= 3, `extractBeats must parse all story beats even when <Thought> mentions <style>, got ${extracted.beats.length}`);
+    assert.ok(extracted.styles.length === 1 && extracted.styles[0].includes('.dl-ice-seal'), 'extractBeats must preserve real <style> CSS after stripping <Thought>');
+    assert.ok(extracted.beats.every((b) => !/场景与样式规划|Thought/.test(b.text)), 'Thought text must never leak into beats');
+    assert.ok(extracted.beats.some((b) => b.text.includes('出租屋')), 'narrative prose must survive intact');
+    assert.ok(extracted.beats.some((b) => b.speaker === '罹铭' && b.text.includes('古月娜')), 'dialogue beat must survive intact');
+    assert.equal(protoMod.isCodeOrCssNoise('<douluo_scene time="x" location="y" />\n\n纸页翻动的轻响在出租屋里停住。'), false, 'story prose prefixed with <douluo_scene> must not be classified as CSS noise');
+
+    // 5. Regression for v1.0.3: SillyTavern native Send/Stop state sync (dryRun/quiet ignored, body[data-generating] & #mes_stop authoritative, never #send_but.displayNone)
+    assert.match(adapterSrc, /dryRun\s*===\s*true/, 'adapter onGenStart must ignore dryRun generations');
+    assert.match(adapterSrc, /type\s*===\s*'quiet'/, 'adapter onGenStart must ignore quiet background generations');
+    assert.match(adapterSrc, /dataset\?\.generating\s*===\s*'true'/, 'adapter must read document.body.dataset.generating');
+    assert.match(stageSrc, /dataset\?\.generating\s*===\s*'true'/, 'stage must read document.body.dataset.generating');
+    assert.doesNotMatch(stageSrc, /sendEl\.classList\?\.contains\?\.\('displayNone'\)/, 'stage must NOT treat #send_but.displayNone as generating');
 });

@@ -79,15 +79,19 @@ const KNOWN_OUTFITS = new Set([
 
 // Chain-of-thought & system/meta tags that must never enter Gal narrative prose or trigger director tags
 const COT_TAG_NAMES = 'Thought|thought|think|thinking|cot|reasoning|scratchpad|analysis|kcat|kcat_think|kcat_thought|think_nya|report_nya|思考|思维链|推演';
-const META_TAG_NAMES = 'douluo_state|douluo_choices|parallel_world|UpdateVariable|Memory_Update|memory_update|math|dl_start|realiez|wf|status_bar|status|memory|summary';
+const CORE_META_TAG_NAMES = 'douluo_state|UpdateVariable|Memory_Update|memory_update|math|dl_start|realiez|wf|status_bar|status|memory|summary';
+const CHOICE_META_TAG_NAMES = 'douluo_choices|parallel_world';
+const META_TAG_NAMES = `${CORE_META_TAG_NAMES}|${CHOICE_META_TAG_NAMES}`;
 
 const CLOSED_COT_RX = new RegExp(`<(${COT_TAG_NAMES})\\b[^>]*>[\\s\\S]*?<\\/\\1\\s*>`, 'gi');
-const UNCLOSED_COT_RX = new RegExp(`<(${COT_TAG_NAMES})\\b[^>]*>[\\s\\S]*$`, 'gi');
+// If an AI forgets to close </Thought> before starting the actual scene (<douluo_scene .../>), stop before <douluo_scene instead of eating the whole story!
+const UNCLOSED_COT_RX = new RegExp(`<(${COT_TAG_NAMES})\\b[^>]*>(?:(?!(?:<douluo_scene\\b))[\\s\\S])*`, 'gi');
 const ESCAPED_CLOSED_COT_RX = new RegExp(`&lt;(${COT_TAG_NAMES})\\b[^&]*&gt;[\\s\\S]*?&lt;\\/\\1\\s*&gt;`, 'gi');
-const ESCAPED_UNCLOSED_COT_RX = new RegExp(`&lt;(${COT_TAG_NAMES})\\b[^&]*&gt;[\\s\\S]*$`, 'gi');
+const ESCAPED_UNCLOSED_COT_RX = new RegExp(`&lt;(${COT_TAG_NAMES})\\b[^&]*&gt;(?:(?!(?:<douluo_scene\\b))[\\s\\S])*`, 'gi');
 const REASONING_DETAILS_RX = /<details\b[^>]*class=["'][^"']*(?:mes_reasoning|reasoning|thought|cot)[^"']*["'][^>]*>[\s\S]*?(?:<\/details\s*>|$)/gi;
 
 const CLOSED_OR_UNCLOSED_META_RX = new RegExp(`<(${META_TAG_NAMES})\\b[^>]*>[\\s\\S]*?(?:<\\/\\1\\s*>|$)`, 'gi');
+const CLOSED_OR_UNCLOSED_CORE_META_RX = new RegExp(`<(${CORE_META_TAG_NAMES})\\b[^>]*>[\\s\\S]*?(?:<\\/\\1\\s*>|$)`, 'gi');
 const ESCAPED_META_RX = new RegExp(`&lt;(${META_TAG_NAMES})\\b[^&]*&gt;[\\s\\S]*?(?:&lt;\\/\\1\\s*&gt;|$)`, 'gi');
 const ESCAPED_STYLE_RX = /&lt;style\b[^&]*&gt;[\s\S]*?(?:&lt;\/style\s*&gt;|$)/gi;
 const CLOSED_STYLE_RX = /<style\b[^>]*>[\s\S]*?<\/style\s*>/gi;
@@ -95,6 +99,7 @@ const UNCLOSED_STYLE_RX = /<style\b[^>]*>[\s\S]*$/gi;
 const FENCED_CODE_RX = /```(?:css|html|xml|json|js|javascript|ts|typescript|svg|yaml|yml|markdown|md)?\b[\s\S]*?(?:```|$)/gi;
 const BARE_CSS_RULE_RX = /(?:^|\n)[ \t]*(?:@keyframes\s+[\w-]+\s*\{[\s\S]*?\}\s*\}|(?:\.[a-zA-Z_-][\w-]*|#[a-zA-Z_-][\w-]*|:[a-zA-Z-]+)(?:\s*[,>+~:\[\]="'.\w-]*){0,8}\s*\{[^{}]*(?:font-family|font-size|background(?:-clip|-size|-image)?|display\s*:|animation\s*:|filter\s*:|-webkit-text-fill-color|color\s*:|text-shadow|box-shadow|transform\s*:|linear-gradient|radial-gradient)[^{}]*\})/gi;
 const STRAY_COT_META_TAG_RX = new RegExp(`<\\/?(?:${COT_TAG_NAMES}|${META_TAG_NAMES}|style|script)\\b[^>]*>|&lt;\\/?(?:${COT_TAG_NAMES}|${META_TAG_NAMES}|style|script)\\b[^&]*&gt;`, 'gi');
+const STRAY_COT_CORE_META_TAG_RX = new RegExp(`<\\/?(?:${COT_TAG_NAMES}|${CORE_META_TAG_NAMES}|style|script)\\b[^>]*>|&lt;\\/?(?:${COT_TAG_NAMES}|${CORE_META_TAG_NAMES}|style|script)\\b[^&]*&gt;`, 'gi');
 const TRAILING_PARTIAL_XML_COT_RX = new RegExp(`(?:<|&lt;)\\/?(?:${COT_TAG_NAMES}|${META_TAG_NAMES}|douluo_scene|style|script|T|Th|Tho|Thou|Thoug|Though|t|th|thi|thin|c|co|r|re|rea|d|do|dou|doul|doulu|douluo|s|st|sty|styl)[^>\\r\\n]*$`, 'i');
 
 /**
@@ -102,15 +107,20 @@ const TRAILING_PARTIAL_XML_COT_RX = new RegExp(`(?:<|&lt;)\\/?(?:${COT_TAG_NAMES
  * that must never be displayed in the Gal dialogue box.
  */
 export function isCodeOrCssNoise(text) {
-    const s = String(text || '').trim();
+    const s = String(text || '')
+        .replace(/<douluo_scene\b[^>]*\/?>/gi, '')
+        .trim();
     if (!s) return true;
     // Bare CSS rules (e.g. `.dl-wuhun { font-family: ...; background: linear-gradient(...); }`) or @keyframes
     if (/^(?:@keyframes|@media|@import|\/\*)/i.test(s)) return true;
+    // Only treat as bare CSS if the beat itself is predominantly CSS (not a multi-sentence narrative containing a short mention)
     if (/(?:^|\s)[.#][a-zA-Z_-][\w-]*[^{]{0,80}\{[^}]*(?:font-family|font-size|background|display\s*:|animation\s*:|filter\s*:|-webkit-|linear-gradient|text-shadow|box-shadow|transform\s*:|border-radius|opacity\s*:)/i.test(s)) {
-        return true;
+        const nonCssRemainder = s.replace(BARE_CSS_RULE_RX, '').replace(/<[^>]+>/g, '').trim();
+        const cjkCount = (nonCssRemainder.match(/[\u4e00-\u9fff]/g) || []).length;
+        if (cjkCount < 24) return true;
     }
-    // Raw unclosed or stray XML/HTML/CoT tags
-    if (/^(?:<\/?(?:Thought|think|thinking|cot|style|script|douluo_state|douluo_scene|douluo_choices|UpdateVariable|Memory_Update|parallel_world|kcat|think_nya)\b|&lt;\/?(?:Thought|style|douluo_state))/i.test(s)) {
+    // Raw unclosed or stray XML/HTML/CoT tags (standalone boilerplate, not story prose)
+    if (/^(?:<\/?(?:Thought|think|thinking|cot|style|script|douluo_state|douluo_choices|UpdateVariable|Memory_Update|parallel_world|kcat|think_nya)\b|&lt;\/?(?:Thought|style|douluo_state))/i.test(s)) {
         return true;
     }
     // Raw JSON state payload
@@ -126,12 +136,26 @@ export function isCodeOrCssNoise(text) {
  * Strip all Chain-of-Thought (<Thought>, <think>, <thinking>, etc.), non-prose meta blocks
  * (<douluo_state>, <douluo_choices>, <parallel_world>, <UpdateVariable>, <math>), fenced code,
  * escaped <style>, and bare leaked CSS rules.
- * Pass `keepStyleTag: true` when the caller wants to extract valid `<style>...</style>` separately first.
+ * CRITICAL ORDER: Closed CoT blocks MUST be stripped BEFORE matching `<style>...</style>`,
+ * otherwise mentioning `<style>` inside `<Thought>` matches across `</Thought>` into the real `</style>`
+ * and destroys `</Thought>`, causing `UNCLOSED_COT_RX` to wipe the entire story!
+ * Pass `keepStyleTag: true` when the caller wants to extract valid `<style>...</style>` separately after CoT removal.
+ * Pass `keepChoices: true` when the caller wants to parse `<douluo_choices>` / `<parallel_world>` separately.
  */
-export function stripNonProseBlocks(rawText, { streaming = true, keepStyleTag = false } = {}) {
+export function stripNonProseBlocks(rawText, { streaming = true, keepStyleTag = false, keepChoices = false } = {}) {
     let s = String(rawText || '');
     if (!s) return '';
-    // Preserve valid <style>...</style> temporarily if caller extracts message styles for styling
+
+    // 1) ALWAYS strip Chain-of-Thought blocks FIRST before touching <style> or any other tags!
+    s = s
+        .replace(/<<<\|catgodml\|[\s\S]*?>>>/g, '')
+        .replace(REASONING_DETAILS_RX, '')
+        .replace(CLOSED_COT_RX, '')
+        .replace(ESCAPED_CLOSED_COT_RX, '')
+        .replace(UNCLOSED_COT_RX, '')
+        .replace(ESCAPED_UNCLOSED_COT_RX, '');
+
+    // 2) Now that CoT is completely gone, safely preserve real prose <style>...</style> if requested
     const keptStyles = [];
     if (keepStyleTag) {
         s = s.replace(CLOSED_STYLE_RX, (m) => {
@@ -140,14 +164,10 @@ export function stripNonProseBlocks(rawText, { streaming = true, keepStyleTag = 
             return `\n__DGE_KEPT_STYLE_${idx}__\n`;
         });
     }
+
+    // 3) Strip system/meta blocks, fenced code, escaped/unclosed <style>, and bare CSS leaks
     s = s
-        .replace(/<<<\|catgodml\|[\s\S]*?>>>/g, '')
-        .replace(REASONING_DETAILS_RX, '')
-        .replace(CLOSED_COT_RX, '')
-        .replace(ESCAPED_CLOSED_COT_RX, '')
-        .replace(UNCLOSED_COT_RX, '')
-        .replace(ESCAPED_UNCLOSED_COT_RX, '')
-        .replace(CLOSED_OR_UNCLOSED_META_RX, '')
+        .replace(keepChoices ? CLOSED_OR_UNCLOSED_CORE_META_RX : CLOSED_OR_UNCLOSED_META_RX, '')
         .replace(ESCAPED_META_RX, '')
         .replace(ESCAPED_STYLE_RX, '')
         .replace(FENCED_CODE_RX, '');
@@ -157,7 +177,7 @@ export function stripNonProseBlocks(rawText, { streaming = true, keepStyleTag = 
     s = s
         .replace(UNCLOSED_STYLE_RX, '')
         .replace(BARE_CSS_RULE_RX, '\n')
-        .replace(STRAY_COT_META_TAG_RX, '');
+        .replace(keepChoices ? STRAY_COT_CORE_META_TAG_RX : STRAY_COT_META_TAG_RX, '');
     if (streaming) {
         s = s.replace(TRAILING_PARTIAL_XML_COT_RX, '');
     }
