@@ -50,9 +50,9 @@ function buildDirectorPromptText() {
 4. 人物换装 / 成长换期（会自动记住并持续生效，直到下次换装）：
    [换装:角色名|装=礼服|阶=青年]
 5. 退场与清场：[退场:角色名] / [清场]
-6. 镜效（可选）：[镜效:震动]
+6. 镜效（可选）：[镜效:震动] / [镜效:闪白] / [镜效:渐暗] / [镜效:柔光]
 
-【重要篇幅铁律】本导演指令仅负责 Gal 舞台镜头调度，严禁因此压缩或省略 <Thought> 深度思考思维链（仍须按预设要求写满 500~800 字完整五步推演）或缩减正文叙事篇幅与文笔细节！导演指令只能出现在正文对应段落前，切勿在 <Thought> 内输出真指令。
+【重要篇幅铁律】本导演指令仅负责 Gal 舞台镜头调度，严禁因此压缩或省略 <Thought> 深度思考思维链（必须写足 800~1200 字、硬性下限 ≥ 700 字的完整五步推演，每步 140~240 字）或缩减正文叙事篇幅与文笔细节！导演指令只能出现在正文对应段落前，切勿在 <Thought> 内输出真指令。
 </gal_director_protocol>`;
 }
 
@@ -170,10 +170,27 @@ export async function mountSillyTavernExtension({ baseUrl } = {}) {
     const assetsBridge = createAssetsBridge({ matcher, state: directorState, registry });
 
     // 4) Director Prompt Injection via official SillyTavern setExtensionPrompt
+    const presetAlreadyHasDirectorPrompt = (curCtx) => {
+        try {
+            const prompts = curCtx?.chatCompletionSettings?.prompts;
+            const orders = curCtx?.chatCompletionSettings?.prompt_order;
+            if (!Array.isArray(prompts)) return false;
+            const entry = prompts.find((p) => p && (p.identifier === 'douluo_gal_director_v3' || String(p.content || '').includes('<gal_director_protocol>')));
+            if (!entry) return false;
+            if (Array.isArray(orders)) {
+                const activeGroup = orders.find((g) => g && g.character_id === 100001) || orders[0];
+                const ordItem = activeGroup?.order?.find?.((o) => o?.identifier === entry.identifier);
+                if (ordItem) return Boolean(ordItem.enabled);
+            }
+            return entry.enabled !== false;
+        } catch {
+            return false;
+        }
+    };
     const syncDirectorPrompt = () => {
         const curCtx = getStContext() || ctx;
         if (typeof curCtx.setExtensionPrompt !== 'function') return;
-        const shouldInject = Boolean(settings.enabled && settings.injectDirectorPrompt);
+        const shouldInject = Boolean(settings.enabled && settings.injectDirectorPrompt && !presetAlreadyHasDirectorPrompt(curCtx));
         const pos = curCtx.extension_prompt_types?.IN_CHAT ?? 1;
         const role = curCtx.extension_prompt_roles?.SYSTEM ?? 0;
         try {
@@ -320,6 +337,8 @@ export async function mountSillyTavernExtension({ baseUrl } = {}) {
         },
     };
 
+    let isCurrentlyGenerating = false;
+
     stageInst = mountGalStage(runtimeApi, {
         assetsBridge,
         directorState,
@@ -327,6 +346,7 @@ export async function mountSillyTavernExtension({ baseUrl } = {}) {
         registry,
         updater,
         settingsBridge,
+        isHostGenerating: () => isCurrentlyGenerating,
     });
 
     if (!settings.enabled) {
@@ -338,10 +358,11 @@ export async function mountSillyTavernExtension({ baseUrl } = {}) {
         try { stageInst?.destroy?.(); } catch {}
     });
 
-    // 8) Strip director tags in SillyTavern main chat bubbles (display-only)
-    let isCurrentlyGenerating = false;
-
-    // 8) Clean visible [背景]/[登场]/[换装] tags in SillyTavern chat log (including live streaming chunks)
+    // 8) Clean visible [背景]/[登场]/[换装]/[镜效] tags in SillyTavern chat log via safe DOM Text-Node walking.
+    // CRITICAL: Never overwrite node.innerHTML on .mes_text — doing so destroys DouluoMessageBubbles' live
+    // .dl-bubble-view DOM reference and breaks all avatar/choice click handlers!
+    const TAG_DETECT_RX = /[\[【]\s*(?:背景|场景|登场|出场|立绘|表情|神情|换装|服装|穿搭|退场|离场|清场|特写|聚焦|镜效|特效|纪元|时代|bg|char|expr|outfit|hide|clear|focus|fx|era)/i;
+    const PARTIAL_TAIL_DETECT_RX = /[\[【][^\]]{0,48}$/;
     const cleanVisibleChatTags = (streaming = false) => {
         if (!settings.hideDirectorTagsInChat) return;
         const nodes = document.querySelectorAll('#chat .mes_text');
@@ -349,21 +370,35 @@ export async function mountSillyTavernExtension({ baseUrl } = {}) {
         const targets = streaming ? [nodes[nodes.length - 1]] : Array.from(nodes);
         targets.forEach((node) => {
             if (!node) return;
-            const raw = String(node.innerHTML || '');
-            if (!streaming && node.dataset.dgeCleanedLen === String(raw.length)) return;
-            const hasFullTag = /[\[【]\s*(?:背景|场景|登场|出场|立绘|表情|神情|换装|服装|穿搭|退场|离场|清场|特写|聚焦|镜效|特效|纪元|时代|bg|char|expr|outfit|hide|clear|focus|fx|era)/i.test(raw);
-            const hasPartialTail = streaming && /[\[【][^\]]{0,48}(?:<\/(?:p|div|span|em|strong|i|b)>|\s|<br\s*\/?>)*$/i.test(raw);
-            if (!hasFullTag && !hasPartialTail) {
-                if (!streaming) node.dataset.dgeCleanedLen = String(raw.length);
-                return;
-            }
-            const cleaned = stripDirectorTags(raw, { streaming });
-            if (cleaned !== raw) {
-                node.innerHTML = cleaned;
-            }
-            if (!streaming) {
-                node.dataset.dgeCleanedLen = String(node.innerHTML.length);
-            }
+            const fullTxt = String(node.textContent || '');
+            const hasFull = TAG_DETECT_RX.test(fullTxt);
+            const hasPartial = streaming && PARTIAL_TAIL_DETECT_RX.test(fullTxt.trimEnd());
+            if (!hasFull && !hasPartial) return;
+            try {
+                const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT, null);
+                const textNodes = [];
+                let cur;
+                while ((cur = walker.nextNode())) {
+                    const pTag = cur.parentElement?.tagName;
+                    if (pTag === 'STYLE' || pTag === 'SCRIPT' || pTag === 'TEXTAREA') continue;
+                    textNodes.push(cur);
+                }
+                for (let i = 0; i < textNodes.length; i++) {
+                    const tn = textNodes[i];
+                    const orig = String(tn.nodeValue || '');
+                    const isLast = streaming && i === textNodes.length - 1;
+                    if (!TAG_DETECT_RX.test(orig) && !(isLast && PARTIAL_TAIL_DETECT_RX.test(orig.trimEnd()))) continue;
+                    const cleaned = stripDirectorTags(orig, { streaming: isLast });
+                    if (cleaned !== orig) {
+                        tn.nodeValue = cleaned;
+                        // Collapse empty wrapper <p> left behind when a director tag stood alone on its own line
+                        const parentEl = tn.parentElement;
+                        if (parentEl && parentEl !== node && (parentEl.tagName === 'P' || parentEl.classList?.contains('dl-narration')) && !parentEl.querySelector('*') && !String(parentEl.textContent || '').trim()) {
+                            parentEl.style.display = 'none';
+                        }
+                    }
+                }
+            } catch {}
         });
     };
 
@@ -486,16 +521,15 @@ export async function mountSillyTavernExtension({ baseUrl } = {}) {
             stageInst?.markUserTurnDispatched?.();
         }
         hideCompletedOpeningFloor();
-        if (stageInst?.isOpen?.()) {
-            stageInst.setGenerating?.(true, 'AI 正在演绎本幕剧情…');
-        }
+        // Always sync generating state even if stage is currently closed, so reopening reflects live ST status!
+        stageInst?.setGenerating?.(true, 'AI 正在演绎本幕剧情…');
     };
     const onGenEnd = () => {
         isCurrentlyGenerating = false;
         latestStreamText = '';
         if (streamTimer) { clearTimeout(streamTimer); streamTimer = null; }
         stageInst?.setGenerating?.(false);
-        requestAnimationFrame(() => syncFromChat(false, { streaming: false }));
+        requestAnimationFrame(() => syncFromChat(false, { streaming: false, forceLatest: true }));
     };
     const onStreamToken = (chunkOrText) => {
         if (!settings.enabled) return;

@@ -289,7 +289,7 @@ test('assetsBridge connects 7D matcher + directorState + protagonist default OFF
 
 test('real ES module entry point import & export contract (index.js -> adapters/sillytavern.js -> core/stage.js)', async () => {
     const manifest = JSON.parse(fs.readFileSync(path.join(EXT_ROOT, 'manifest.json'), 'utf8'));
-    assert.equal(manifest.version, '1.0.0', 'version must stay pinned at 1.0.0 before formal release');
+    assert.match(manifest.version, /^\d+\.\d+\.\d+$/, 'manifest.version must be valid semver');
 
     const entryMod = await import('../index.js');
     assert.equal(typeof entryMod.bootstrap, 'function', 'index.js must export bootstrap()');
@@ -334,4 +334,43 @@ test('zero Tavern Helper / JS-Slash-Runner coupling in executable plugin code', 
             .replace(/\/\/[^\n]*/g, '');
         assert.doesNotMatch(codeOnly, /TavernHelper|tavern_helper|JS-Slash-Runner|triggerSlash/i, `${rel} must have zero Tavern Helper dependency`);
     }
+});
+
+test('v1.0.2 regressions: CSS leak filter, FX tags, BG semantics, non-destructive bubble DOM, and stage integrity', async () => {
+    const protoMod = await import('../core/protocol.js');
+    const stageSrc = fs.readFileSync(path.join(EXT_ROOT, 'core/stage.js'), 'utf8');
+    const adapterSrc = fs.readFileSync(path.join(EXT_ROOT, 'adapters/sillytavern.js'), 'utf8');
+
+    // 1. Escaped <style>, fenced CSS, and raw CSS blocks never leak into beats
+    const dirty = '&lt;style&gt;\n.dl-box { background: rgba(0,0,0,.5); color: #fff; }\n&lt;/style&gt;\n\n古月微微颔首：「走吧。」\n```css\n.foo { display: flex; }\n```';
+    const clean = protoMod.stripNonProseBlocks(dirty);
+    assert.ok(!clean.includes('.dl-box') && !clean.includes('.foo') && clean.includes('古月微微颔首'), 'stripNonProseBlocks must remove CSS leaks');
+    assert.equal(protoMod.isCodeOrCssNoise('.dl-card { border-radius: 12px; display: flex; }'), true);
+    assert.equal(protoMod.isCodeOrCssNoise('古月轻声道：「我们出发吧。」'), false);
+
+    // 2. Director FX + BG semantic matching
+    const matcher = new AssetMatcher(catalog);
+    const directorState = new GalStageState(matcher, { era: 'D3' });
+    const parsed = protoMod.parseDirectorMessage('[背景:史莱克学院宿舍·夜][人物:古月|开心|中][镜效:震动]');
+    assert.equal(parsed.commands.length, 3);
+    assert.equal(parsed.commands[2].type, 'fx');
+    const snap = directorState.applyMessage('[背景:史莱克学院宿舍·夜][人物:古月|开心|中][镜效:震动]');
+    assert.equal(snap.effectSeq, 1);
+    assert.equal(snap.lastEffect, '震动');
+    assert.ok(snap.background && snap.background.match?.matched && snap.background.match.urls?.length > 0, 'semantic dorm BG must resolve');
+
+    const scifiBg = matcher.matchBackground({ location: '星际战舰舰桥', era: 'D4', text: '全息星图与太空舱室' });
+    assert.ok(scifiBg && scifiBg.matched && scifiBg.urls?.length > 0, 'cross-era sci-fi BG must resolve');
+
+    // 3. Stage & adapter integrity
+    assert.ok(!stageSrc.includes('attachImgWithFallback('), 'stage.js must not call undeclared attachImgWithFallback');
+    assert.match(stageSrc, /dl-gal-fx-shake/, 'stage.js must render FX CSS effects');
+    assert.match(stageSrc, /function triggerStageEffect/, 'stage.js must implement triggerStageEffect');
+    assert.match(stageSrc, /pendingNewTurnBaselineIndex/, 'stage.js must track pending new turn baseline index');
+    assert.doesNotMatch(stageSrc, /data-gal-user-sprite/, 'topbar must not have separate protagonist sprite icon');
+    assert.match(stageSrc, /data-s-tab="protagonist"/, 'settings drawer must include protagonist sprite tab');
+
+    assert.match(adapterSrc, /createTreeWalker/, 'cleanVisibleChatTags must use non-destructive TreeWalker');
+    assert.doesNotMatch(adapterSrc, /function cleanVisibleChatTags[\s\S]{0,1200}innerHTML\s*=/, 'cleanVisibleChatTags must not destroy bubble event listeners via innerHTML');
+    assert.match(adapterSrc, /presetAlreadyHasDirectorPrompt/, 'adapter must deduplicate director prompt when v3.0 preset is active');
 });

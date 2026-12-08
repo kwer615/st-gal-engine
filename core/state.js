@@ -43,6 +43,7 @@ export class GalStageState {
         this.activeSpeaker = '';
         this.focusCharacter = '';
         this.lastEffect = '';
+        this.effectSeq = 0;
         this.pages = [];
         this.pageIndex = 0;
         this.lastRawText = '';
@@ -230,11 +231,18 @@ export class GalStageState {
 
             case 'bg': {
                 const targetEra = cmd.era || this.era;
-                const match = this.matcher.matchBackground({
+                let match = this.matcher.matchBackground({
                     location: cmd.location,
                     time: cmd.time,
                     era: targetEra,
                 });
+                if (!match.matched && targetEra !== 'auto') {
+                    match = this.matcher.matchBackground({
+                        location: cmd.location,
+                        time: cmd.time,
+                        era: 'auto',
+                    });
+                }
                 if (match.matched) {
                     this.background = {
                         location: cmd.location || match.entry.location,
@@ -298,6 +306,7 @@ export class GalStageState {
 
             case 'fx':
                 this.lastEffect = cmd.effect || '震动';
+                this.effectSeq = (this.effectSeq || 0) + 1;
                 break;
 
             case 'show':
@@ -495,6 +504,7 @@ export class GalStageState {
             activeSpeaker: currentPage.speaker || this.activeSpeaker || '',
             focusCharacter: this.focusCharacter,
             lastEffect: this.lastEffect,
+            effectSeq: this.effectSeq || 0,
             currentPage,
             pageIndex: this.pageIndex,
             pageCount: this.pages.length,

@@ -17,25 +17,25 @@
 
 const TAG_HEADS = new Set([
     '背景', '场景', 'BG',
-    '登场', '立绘', '出场', 'CHAR',
+    '登场', '立绘', '出场', '人物', '角色', 'CHAR',
     '表情', '神情', 'EXPR',
     '换装', '服装', '穿搭', 'OUTFIT',
     '退场', '离场', 'HIDE',
     '清场', 'CLEAR',
     '特写', '聚焦', 'FOCUS',
-    '镜效', '特效', 'FX',
+    '镜效', '镜头', '特效', 'FX',
     '纪元', '时代', 'ERA',
 ]);
 
 const HEAD_TO_TYPE = {
     '背景': 'bg', '场景': 'bg', 'BG': 'bg',
-    '登场': 'show', '立绘': 'show', '出场': 'show', 'CHAR': 'show',
+    '登场': 'show', '立绘': 'show', '出场': 'show', '人物': 'show', '角色': 'show', 'CHAR': 'show',
     '表情': 'expr', '神情': 'expr', 'EXPR': 'expr',
     '换装': 'outfit', '服装': 'outfit', '穿搭': 'outfit', 'OUTFIT': 'outfit',
     '退场': 'hide', '离场': 'hide', 'HIDE': 'hide',
     '清场': 'clear', 'CLEAR': 'clear',
     '特写': 'focus', '聚焦': 'focus', 'FOCUS': 'focus',
-    '镜效': 'fx', '特效': 'fx', 'FX': 'fx',
+    '镜效': 'fx', '镜头': 'fx', '特效': 'fx', 'FX': 'fx',
     '纪元': 'era', '时代': 'era', 'ERA': 'era',
 };
 
@@ -89,17 +89,57 @@ const REASONING_DETAILS_RX = /<details\b[^>]*class=["'][^"']*(?:mes_reasoning|re
 
 const CLOSED_OR_UNCLOSED_META_RX = new RegExp(`<(${META_TAG_NAMES})\\b[^>]*>[\\s\\S]*?(?:<\\/\\1\\s*>|$)`, 'gi');
 const ESCAPED_META_RX = new RegExp(`&lt;(${META_TAG_NAMES})\\b[^&]*&gt;[\\s\\S]*?(?:&lt;\\/\\1\\s*&gt;|$)`, 'gi');
-const STRAY_COT_META_TAG_RX = new RegExp(`<\\/?(?:${COT_TAG_NAMES}|${META_TAG_NAMES})\\b[^>]*>|&lt;\\/?(?:${COT_TAG_NAMES}|${META_TAG_NAMES})\\b[^&]*&gt;`, 'gi');
-const TRAILING_PARTIAL_XML_COT_RX = new RegExp(`(?:<|&lt;)\\/?(?:${COT_TAG_NAMES}|${META_TAG_NAMES}|douluo_scene|T|Th|Tho|Thou|Thoug|Though|t|th|thi|thin|c|co|r|re|rea|d|do|dou|doul|doulu|douluo)[^>\\r\\n]*$`, 'i');
+const ESCAPED_STYLE_RX = /&lt;style\b[^&]*&gt;[\s\S]*?(?:&lt;\/style\s*&gt;|$)/gi;
+const CLOSED_STYLE_RX = /<style\b[^>]*>[\s\S]*?<\/style\s*>/gi;
+const UNCLOSED_STYLE_RX = /<style\b[^>]*>[\s\S]*$/gi;
+const FENCED_CODE_RX = /```(?:css|html|xml|json|js|javascript|ts|typescript|svg|yaml|yml|markdown|md)?\b[\s\S]*?(?:```|$)/gi;
+const BARE_CSS_RULE_RX = /(?:^|\n)[ \t]*(?:@keyframes\s+[\w-]+\s*\{[\s\S]*?\}\s*\}|(?:\.[a-zA-Z_-][\w-]*|#[a-zA-Z_-][\w-]*|:[a-zA-Z-]+)(?:\s*[,>+~:\[\]="'.\w-]*){0,8}\s*\{[^{}]*(?:font-family|font-size|background(?:-clip|-size|-image)?|display\s*:|animation\s*:|filter\s*:|-webkit-text-fill-color|color\s*:|text-shadow|box-shadow|transform\s*:|linear-gradient|radial-gradient)[^{}]*\})/gi;
+const STRAY_COT_META_TAG_RX = new RegExp(`<\\/?(?:${COT_TAG_NAMES}|${META_TAG_NAMES}|style|script)\\b[^>]*>|&lt;\\/?(?:${COT_TAG_NAMES}|${META_TAG_NAMES}|style|script)\\b[^&]*&gt;`, 'gi');
+const TRAILING_PARTIAL_XML_COT_RX = new RegExp(`(?:<|&lt;)\\/?(?:${COT_TAG_NAMES}|${META_TAG_NAMES}|douluo_scene|style|script|T|Th|Tho|Thou|Thoug|Though|t|th|thi|thin|c|co|r|re|rea|d|do|dou|doul|doulu|douluo|s|st|sty|styl)[^>\\r\\n]*$`, 'i');
 
 /**
- * Strip all Chain-of-Thought (<Thought>, <think>, <thinking>, etc.) and non-prose meta blocks
- * (<douluo_state>, <douluo_choices>, <parallel_world>, <UpdateVariable>, <math>), both closed
- * and unclosed (streaming in-flight), raw or HTML-escaped.
+ * Detect whether a plain text beat is leaked CSS, code, JSON, or raw XML/CoT boilerplate
+ * that must never be displayed in the Gal dialogue box.
  */
-export function stripNonProseBlocks(rawText, { streaming = true } = {}) {
+export function isCodeOrCssNoise(text) {
+    const s = String(text || '').trim();
+    if (!s) return true;
+    // Bare CSS rules (e.g. `.dl-wuhun { font-family: ...; background: linear-gradient(...); }`) or @keyframes
+    if (/^(?:@keyframes|@media|@import|\/\*)/i.test(s)) return true;
+    if (/(?:^|\s)[.#][a-zA-Z_-][\w-]*[^{]{0,80}\{[^}]*(?:font-family|font-size|background|display\s*:|animation\s*:|filter\s*:|-webkit-|linear-gradient|text-shadow|box-shadow|transform\s*:|border-radius|opacity\s*:)/i.test(s)) {
+        return true;
+    }
+    // Raw unclosed or stray XML/HTML/CoT tags
+    if (/^(?:<\/?(?:Thought|think|thinking|cot|style|script|douluo_state|douluo_scene|douluo_choices|UpdateVariable|Memory_Update|parallel_world|kcat|think_nya)\b|&lt;\/?(?:Thought|style|douluo_state))/i.test(s)) {
+        return true;
+    }
+    // Raw JSON state payload
+    if (/^\{\s*"(?:era|time|location|player|relationships|souls|mainline|plotStage|memory|state)"\s*:/i.test(s)) {
+        return true;
+    }
+    // Pure markdown code fence
+    if (/^```/.test(s)) return true;
+    return false;
+}
+
+/**
+ * Strip all Chain-of-Thought (<Thought>, <think>, <thinking>, etc.), non-prose meta blocks
+ * (<douluo_state>, <douluo_choices>, <parallel_world>, <UpdateVariable>, <math>), fenced code,
+ * escaped <style>, and bare leaked CSS rules.
+ * Pass `keepStyleTag: true` when the caller wants to extract valid `<style>...</style>` separately first.
+ */
+export function stripNonProseBlocks(rawText, { streaming = true, keepStyleTag = false } = {}) {
     let s = String(rawText || '');
     if (!s) return '';
+    // Preserve valid <style>...</style> temporarily if caller extracts message styles for styling
+    const keptStyles = [];
+    if (keepStyleTag) {
+        s = s.replace(CLOSED_STYLE_RX, (m) => {
+            const idx = keptStyles.length;
+            keptStyles.push(m);
+            return `\n__DGE_KEPT_STYLE_${idx}__\n`;
+        });
+    }
     s = s
         .replace(/<<<\|catgodml\|[\s\S]*?>>>/g, '')
         .replace(REASONING_DETAILS_RX, '')
@@ -109,19 +149,30 @@ export function stripNonProseBlocks(rawText, { streaming = true } = {}) {
         .replace(ESCAPED_UNCLOSED_COT_RX, '')
         .replace(CLOSED_OR_UNCLOSED_META_RX, '')
         .replace(ESCAPED_META_RX, '')
+        .replace(ESCAPED_STYLE_RX, '')
+        .replace(FENCED_CODE_RX, '');
+    if (!keepStyleTag) {
+        s = s.replace(CLOSED_STYLE_RX, '');
+    }
+    s = s
+        .replace(UNCLOSED_STYLE_RX, '')
+        .replace(BARE_CSS_RULE_RX, '\n')
         .replace(STRAY_COT_META_TAG_RX, '');
     if (streaming) {
         s = s.replace(TRAILING_PARTIAL_XML_COT_RX, '');
+    }
+    if (keepStyleTag && keptStyles.length) {
+        s = s.replace(/__DGE_KEPT_STYLE_(\d+)__/g, (_, idx) => keptStyles[Number(idx)] || '');
     }
     return s;
 }
 
 // Matches both [...] and 【...】 director directives.
-const DIRECTOR_TAG_RX = /[\[【]\s*(背景|场景|BG|登场|立绘|出场|CHAR|表情|神情|EXPR|换装|服装|穿搭|OUTFIT|退场|离场|HIDE|清场|CLEAR|特写|聚焦|FOCUS|镜效|特效|FX|纪元|时代|ERA)(?:\s*[:：]\s*([^\]】\r\n]*))?\s*[\]】]/gi;
+const DIRECTOR_TAG_RX = /[\[【]\s*(背景|场景|BG|登场|立绘|出场|人物|角色|CHAR|表情|神情|EXPR|换装|服装|穿搭|OUTFIT|退场|离场|HIDE|清场|CLEAR|特写|聚焦|FOCUS|镜效|镜头|特效|FX|纪元|时代|ERA)(?:\s*[:：]\s*([^\]】\r\n]*))?\s*[\]】]/gi;
 
 // Streaming guard: strips an incomplete trailing director tag while tokens arrive,
 // including bare opening bracket `[`, 1-char prefixes (`[背`, `[登`, `[表`...), or HTML-wrapped tail `<p>[背景:史莱克</p>`.
-const TRAILING_PARTIAL_TAG_RX = /[\[【]\s*(?:(?:背景|场景|BG|登场|立绘|出场|CHAR|表情|神情|EXPR|换装|服装|穿搭|OUTFIT|退场|离场|HIDE|清场|CLEAR|特写|聚焦|FOCUS|镜效|特效|FX|纪元|时代|ERA)(?:[:：][^\]】\r\n<]*)?|(?:背|场|登|立|出|表|神|换|服|穿|退|离|清|特|聚|镜|纪|时|b|bg|c|ch|cha|cl|cle|clea|e|ex|exp|er|f|fo|foc|focu|fx|h|hi|hid|o|ou|out|outf|outfi)?)?(?=(?:\s*<\/(?:p|div|span|em|strong|i|b)>|\s*<br\s*\/?>)*\s*$)/i;
+const TRAILING_PARTIAL_TAG_RX = /[\[【]\s*(?:(?:背景|场景|BG|登场|立绘|出场|人物|角色|CHAR|表情|神情|EXPR|换装|服装|穿搭|OUTFIT|退场|离场|HIDE|清场|CLEAR|特写|聚焦|FOCUS|镜效|镜头|特效|FX|纪元|时代|ERA)(?:[:：][^\]】\r\n<]*)?|(?:背|场|登|立|出|人|角|表|神|换|服|穿|退|离|清|特|聚|镜|纪|时|b|bg|c|ch|cha|cl|cle|clea|e|ex|exp|er|f|fo|foc|focu|fx|h|hi|hid|o|ou|out|outf|outfi)?)?(?=(?:\s*<\/(?:p|div|span|em|strong|i|b)>|\s*<br\s*\/?>)*\s*$)/i;
 
 function normalizeKey(k) {
     const key = String(k || '').trim().toLowerCase();
@@ -377,6 +428,11 @@ function buildCommand(type, primary, params, raw) {
         default:
             return null;
     }
+}
+
+export function parseDirectorTag(rawTagText) {
+    const parsed = parseDirectorMessage(String(rawTagText || ''));
+    return parsed.commands[0] || null;
 }
 
 export function stripDirectorTags(rawText, options = {}) {

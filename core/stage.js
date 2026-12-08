@@ -7,7 +7,7 @@
  * 4. 精准地点/人物立绘匹配、按半身/七分身/全身景别锚定站位、持久 DOM 复用与无卡顿渲染
  * 5. 将开局前端无缝嵌入 Gal 舞台内部，提交后自动衔接到首章剧情
  */
-import { stripDirectorTags, stripNonProseBlocks } from './protocol.js';
+import { stripDirectorTags, stripNonProseBlocks, isCodeOrCssNoise, parseDirectorTag } from './protocol.js';
 
 const root = typeof window !== 'undefined' ? window : globalThis;
 let _injectedAssetsBridge = null;
@@ -786,17 +786,52 @@ export function createGalStageEngine() {
             const openingHtml = extractOpeningHtmlFromRaw(origRawStr);
             return { isOpening: true, openingHtml, scene: null, styles: [], choices: [], beats: [] };
         }
-        const rawStr = stripDirectorTags(stripNonProseBlocks(origRawStr, { streaming: isStreaming }), { streaming: isStreaming });
-        if (false) {
-            return { isOpening: false, isArchivedOpening: true, openingHtml: '', scene: null, styles: [], choices: [], beats: [] };
-        }
+        const styles = [];
+        // 1) 先把合法的 <style>...</style> 抽离并净化进 styles[]，避免后续剥离代码时丢失样式美化，同时杜绝裸 CSS 泄漏进正文
+        const styleExtractedRaw = origRawStr.replace(/<style\b[^>]*>([\s\S]*?)<\/style\s*>/gi, (_, css) => {
+            const c = sanitizeMessageCss(css);
+            if (c) styles.push(c);
+            return '';
+        });
+        // 2) 剥离思维链、系统元标签、代码块、未闭合/转义 <style> 与裸 CSS 规则，但先保留导演标签以便按拍提取 [背景] 与 [镜效]
+        const nonProseStripped = stripNonProseBlocks(styleExtractedRaw, { streaming: isStreaming, keepStyleTag: false });
+        let sceneAnchorSeq = 0;
+        let fxAnchorSeq = 0;
+        const stagedScenes = new Map();
+        const stagedFx = new Map();
+        const dirAnchoredRaw = nonProseStripped.replace(
+            /[\[【]\s*(背景|场景|BG|镜效|特效|FX)(?:\s*[:：]\s*([^\]】\r\n]*))?\s*[\]】]/gi,
+            (full) => {
+                const parsedTag = parseDirectorTag(full);
+                if (!parsedTag) return '';
+                if (parsedTag.type === 'bg') {
+                    sceneAnchorSeq++;
+                    stagedScenes.set(sceneAnchorSeq, {
+                        time: parsedTag.time || '',
+                        location: parsedTag.location || '',
+                        weather: '',
+                        stage: '',
+                        ageHint: '',
+                        era: parsedTag.era || '',
+                        filter: parsedTag.filter || '',
+                        fromDirectorBg: true,
+                    });
+                    return `\n【场景：__DL_SCENE_ANCHOR_${sceneAnchorSeq}__】\n`;
+                }
+                if (parsedTag.type === 'fx') {
+                    fxAnchorSeq++;
+                    stagedFx.set(fxAnchorSeq, parsedTag.effect || '震动');
+                    return `\n【场景：__DL_FX_ANCHOR_${fxAnchorSeq}__】\n`;
+                }
+                return '';
+            }
+        );
+        const rawStr = stripDirectorTags(dirAnchoredRaw, { streaming: isStreaming });
         if (isLiveOpeningMarker(rawStr)) {
             const openingHtml = extractOpeningHtmlFromRaw(rawStr);
             return { isOpening: true, openingHtml, scene: null, styles: [], choices: [], beats: [] };
         }
         // 将多处中段 <douluo_scene .../> 同步转换为可定位的内部转场锚点，防止 parseMessage 只提取首处或吞掉位置顺序
-        let sceneAnchorSeq = 0;
-        const stagedScenes = new Map();
         const preprocessedRaw = (isStreaming ? sanitizeStreamingRawText(rawStr) : rawStr).replace(
             /<douluo_scene\b([^>]*?)\/?>/gi,
             (full, attrs, offset) => {
@@ -823,18 +858,29 @@ export function createGalStageEngine() {
         let currentScene = scene ? Object.assign({}, scene) : null;
         let currentSceneId = 0;
         let pendingSceneBreak = false;
-        const styles = [];
+        let pendingFx = '';
         const choices = [];
         const beats = [];
         const era = state?.era || 'D1';
         const assets = getAssets();
 
         const pushBeatWithScene = (beatObj) => {
+            const cleanPlain = String(beatObj?.text || '')
+                .replace(/【场景：__DL_(?:SCENE|FX)_ANCHOR_\d+__】/g, '')
+                .trim();
+            if (!cleanPlain || isCodeOrCssNoise(cleanPlain)) return;
+            const cleanHtml = String(beatObj?.html || '')
+                .replace(/【场景：__DL_(?:SCENE|FX)_ANCHOR_\d+__】/g, '');
             const snapScene = currentScene ? Object.assign({}, currentScene) : null;
+            const fxForBeat = pendingFx || '';
+            pendingFx = '';
             beats.push(Object.assign({}, beatObj, {
+                text: cleanPlain,
+                html: cleanHtml || escapeHtml(cleanPlain),
                 scene: snapScene,
                 sceneId: currentSceneId,
                 sceneBreak: pendingSceneBreak,
+                fx: fxForBeat,
             }));
             pendingSceneBreak = false;
         };
@@ -911,6 +957,11 @@ export function createGalStageEngine() {
                     continue;
                 }
                 if (part.type === 'scene_header') {
+                    const fxAnchorM = String(part.location || '').match(/^__DL_FX_ANCHOR_(\d+)__$/);
+                    if (fxAnchorM && stagedFx.has(Number(fxAnchorM[1]))) {
+                        pendingFx = stagedFx.get(Number(fxAnchorM[1]));
+                        continue;
+                    }
                     const anchorM = String(part.location || '').match(/^__DL_SCENE_ANCHOR_(\d+)__$/);
                     if (anchorM && stagedScenes.has(Number(anchorM[1]))) {
                         applySceneTransition(stagedScenes.get(Number(anchorM[1])), true);
@@ -1052,6 +1103,11 @@ export function createGalStageEngine() {
                     }
                     const narChunks = splitGalNarrationChunks(rawContent, 88);
                     for (const chunkRaw of narChunks) {
+                        const fxSubM = String(chunkRaw || '').trim().match(/^【场景：__DL_FX_ANCHOR_(\d+)__】$/);
+                        if (fxSubM && stagedFx.has(Number(fxSubM[1]))) {
+                            pendingFx = stagedFx.get(Number(fxSubM[1]));
+                            continue;
+                        }
                         const anchorSubM = String(chunkRaw || '').trim().match(/^【场景：__DL_SCENE_ANCHOR_(\d+)__】$/);
                         if (anchorSubM && stagedScenes.has(Number(anchorSubM[1]))) {
                             applySceneTransition(stagedScenes.get(Number(anchorSubM[1])), true);
@@ -1116,6 +1172,11 @@ export function createGalStageEngine() {
         for (const rawLine of cleaned.split(/\r?\n/)) {
             const line = rawLine.trim();
             if (!line) continue;
+            const fxLineM = line.match(/^【场景：__DL_FX_ANCHOR_(\d+)__】$/);
+            if (fxLineM && stagedFx.has(Number(fxLineM[1]))) {
+                pendingFx = stagedFx.get(Number(fxLineM[1]));
+                continue;
+            }
             const anchorM = line.match(/^【场景：__DL_SCENE_ANCHOR_(\d+)__】$/);
             if (anchorM && stagedScenes.has(Number(anchorM[1]))) {
                 applySceneTransition(stagedScenes.get(Number(anchorM[1])), true);
@@ -1620,10 +1681,134 @@ body.dl-gal-stage-active #chat {
   transition: opacity 0.22s ease, transform 0.22s ease;
 }
 #${ROOT_ID}.is-ui-hidden .dl-gal-bottom,
-#${ROOT_ID}.is-ui-hidden .dl-gal-scene-pill {
-  opacity: 0;
+#${ROOT_ID}.is-ui-hidden .dl-gal-scene-pill,
+#${ROOT_ID}.is-ui-hidden .dl-gal-topbar,
+#${ROOT_ID}.is-ui-hidden .dl-gal-drawer {
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+#${ROOT_ID}.is-ui-hidden .dl-gal-bottom {
   transform: translateY(14px);
+}
+#${ROOT_ID}.is-ui-hidden .dl-gal-topbar {
+  transform: translateY(-14px);
+}
+body.dl-gal-ui-hidden #douluo-floating-hud-root,
+body.dl-gal-ui-hidden #douluo-floating-hud-root .dl-mascot-wrap {
+  opacity: 0 !important;
+  visibility: hidden !important;
+  pointer-events: none !important;
+}
+#${ROOT_ID} .dl-gal-ui-hidden-hint {
+  position: fixed;
+  bottom: 16px;
+  left: 50%;
+  transform: translateX(-50%) translateY(8px);
+  z-index: 60;
+  padding: 6px 14px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: rgba(15, 21, 34, 0.62);
+  color: rgba(241, 245, 249, 0.9);
+  font-size: 12px;
+  letter-spacing: 0.04em;
+  opacity: 0;
   pointer-events: none;
+  transition: opacity 0.28s ease, transform 0.28s ease;
+}
+#${ROOT_ID} .dl-gal-ui-hidden-hint.is-shown {
+  opacity: 0.9;
+  transform: translateX(-50%) translateY(0);
+}
+/* 镜效层与 GPU 动画（震动 / 微震 / 闪白 / 闪红 / 渐暗 / 柔光 / 呼吸） */
+#${ROOT_ID} .dl-gal-fx-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 25;
+  pointer-events: none;
+  opacity: 0;
+  background: transparent;
+  transition: opacity 0.35s ease, background 0.35s ease;
+}
+@keyframes dlGalFxShake {
+  0%, 100% { transform: translate3d(0, 0, 0); }
+  12% { transform: translate3d(-11px, 5px, 0); }
+  25% { transform: translate3d(10px, -6px, 0); }
+  38% { transform: translate3d(-9px, -4px, 0); }
+  52% { transform: translate3d(8px, 5px, 0); }
+  68% { transform: translate3d(-5px, -3px, 0); }
+  84% { transform: translate3d(4px, 2px, 0); }
+}
+@keyframes dlGalFxMicroShake {
+  0%, 100% { transform: translate3d(0, 0, 0); }
+  25% { transform: translate3d(-4px, 2px, 0); }
+  55% { transform: translate3d(4px, -2px, 0); }
+  80% { transform: translate3d(-2px, 1px, 0); }
+}
+@keyframes dlGalFxFlash {
+  0% { opacity: 0.92; background: #ffffff; }
+  35% { opacity: 0.65; background: #ffffff; }
+  100% { opacity: 0; background: #ffffff; }
+}
+@keyframes dlGalFxCrimson {
+  0% { opacity: 0.72; background: radial-gradient(circle at center, rgba(220, 38, 38, 0.14) 28%, rgba(185, 28, 28, 0.78) 100%); }
+  100% { opacity: 0; background: radial-gradient(circle at center, rgba(220, 38, 38, 0) 40%, rgba(185, 28, 28, 0) 100%); }
+}
+@keyframes dlGalFxBreathe {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.032); }
+}
+#${ROOT_ID}.dl-gal-fx-shake .dl-gal-bg-layer,
+#${ROOT_ID}.dl-gal-fx-shake .dl-gal-actors {
+  animation: dlGalFxShake 0.44s cubic-bezier(0.36, 0.07, 0.19, 0.97) both;
+}
+#${ROOT_ID}.dl-gal-fx-microshake .dl-gal-bg-layer,
+#${ROOT_ID}.dl-gal-fx-microshake .dl-gal-actors {
+  animation: dlGalFxMicroShake 0.30s ease-out both;
+}
+#${ROOT_ID}.dl-gal-fx-breathe .dl-gal-bg-layer {
+  animation: dlGalFxBreathe 1.6s ease-in-out both;
+}
+#${ROOT_ID}.dl-gal-fx-flash .dl-gal-fx-overlay {
+  animation: dlGalFxFlash 0.56s ease-out both;
+}
+#${ROOT_ID}.dl-gal-fx-crimson .dl-gal-fx-overlay {
+  animation: dlGalFxCrimson 0.65s ease-out both;
+}
+#${ROOT_ID}.dl-gal-fx-dim .dl-gal-fx-overlay {
+  opacity: 1;
+  background: rgba(6, 10, 20, 0.46);
+}
+#${ROOT_ID}.dl-gal-fx-glow .dl-gal-fx-overlay {
+  opacity: 1;
+  background: radial-gradient(circle at 50% 34%, rgba(255, 240, 205, 0.24) 0%, rgba(255, 215, 150, 0.08) 48%, transparent 78%);
+}
+/* 融合设置抽屉分段标签 */
+#${ROOT_ID} .dl-gal-s-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  padding: 4px;
+  border-radius: 12px;
+  border: 1px solid var(--gal-glass-border);
+  background: rgba(128, 138, 160, 0.10);
+  margin-bottom: 10px;
+}
+#${ROOT_ID} .dl-gal-s-tab {
+  padding: 7px 10px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--gal-ink-soft);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+#${ROOT_ID} .dl-gal-s-tab.is-active {
+  background: color-mix(in srgb, var(--gal-accent) 22%, var(--gal-chip-bg));
+  border-color: color-mix(in srgb, var(--gal-accent) 55%, transparent);
+  color: var(--gal-ink);
 }
 #${ROOT_ID}.is-opening-mode .dl-gal-bottom {
   opacity: 0;
@@ -2433,14 +2618,15 @@ body.dl-gal-stage-active #chat {
         if (!s) return true;
         if (isArchivedOpeningStub(s)) return true;
         if (isLiveOpeningMarker(s)) return false;
-        // 剥离空标签、场景/状态空壳与思维链残片后检查是否有实质正文内容
-        const stripped = s
-            .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, '')
-            .replace(/<(?:thought|think|thinking|cot|kcat|kcat_think|kcat_thought|think_nya|report_nya)\b[^>]*>[\s\S]*?<\/(?:thought|think|thinking|cot|kcat|kcat_think|kcat_thought|think_nya|report_nya)>/gi, '')
-            .replace(/<douluo_state\b[^>]*>[\s\S]*?<\/douluo_state>/gi, '')
+        // 剥离样式、代码块、导演标签、空标签、场景/状态空壳与思维链残片后检查是否有实质正文内容
+        const stripped = stripDirectorTags(
+            stripNonProseBlocks(s, { streaming: false, keepStyleTag: false }),
+            { streaming: false }
+        )
             .replace(/<douluo_scene\b[^>]*\/?>/gi, '')
             .trim();
         if (!stripped || stripped === '...' || stripped === '…' || stripped === '……') return true;
+        if (isCodeOrCssNoise(stripped)) return true;
         // 识别常见上游报错 / 酒馆生成中断残文（单行简短报错）
         if (stripped.length <= 240 && /^(?:\[?(?:Error|API\s*Error|Generation\s*failed|Network\s*Error|FetchError|TypeError|SyntaxError|Timeout|Aborted)\]?|⚠️?\s*(?:生成失败|请求失败|上游报错|网络异常|连接超时)|HTTP\s*[45]\d\d\b|\{"error"\s*:)/i.test(stripped)) {
             return true;
@@ -3238,15 +3424,12 @@ html[data-gal-theme="dark"] textarea::placeholder {
             }
         } catch {}
 
-        // 2) 斜杠命令与原生 generate 兜底
+        // 2) SillyTavern 原生斜杠命令兜底（不依赖任何第三方扩展）
         try {
-            const slashFn = hWin?.TavernHelper?.triggerSlash
-                || root?.TavernHelper?.triggerSlash
-                || hWin?.triggerSlash
-                || root?.triggerSlash;
-            if (typeof slashFn === 'function') {
+            const ctx = (hWin?.SillyTavern || root?.SillyTavern)?.getContext?.();
+            if (ctx && typeof ctx.executeSlashCommandsWithOptions === 'function') {
                 const escaped = clean.replace(/\|/g, '\\|').replace(/\n/g, '\\n');
-                Promise.resolve(slashFn(`/send ${escaped}|/trigger`)).catch(() => {});
+                Promise.resolve(ctx.executeSlashCommandsWithOptions(`/send ${escaped}|/trigger`)).catch(() => {});
                 return true;
             }
         } catch {}
@@ -3307,6 +3490,8 @@ html[data-gal-theme="dark"] textarea::placeholder {
               <div class="dl-gal-bg-layer" data-gal-bg-a></div>
               <div class="dl-gal-bg-layer" data-gal-bg-b></div>
               <div class="dl-gal-vignette"></div>
+              <div class="dl-gal-fx-overlay" data-gal-fx-overlay></div>
+              <div class="dl-gal-ui-hidden-hint" data-gal-hidden-hint>点击屏幕任意处或按 H 恢复界面</div>
               <div class="dl-gal-topbar">
                 <div class="dl-gal-scene-pill" data-gal-scene-pill>
                   <span class="dl-gal-scene-dot"></span>
@@ -3319,9 +3504,8 @@ html[data-gal-theme="dark"] textarea::placeholder {
                   <button type="button" class="dl-gal-icon-btn" data-gal-log title="剧情回顾" aria-label="剧情回顾">${ICONS.log}</button>
                   <button type="button" class="dl-gal-icon-btn" data-gal-bg-pick title="切换场景背景" aria-label="切换场景背景">${ICONS.bg}</button>
                   <button type="button" class="dl-gal-icon-btn" data-gal-wardrobe title="角色衣橱 / 换装" aria-label="角色衣橱">${ICONS.wardrobe}</button>
-                  <button type="button" class="dl-gal-icon-btn" data-gal-user-sprite title="主角立绘设置" aria-label="主角立绘设置">${ICONS.userSprite}</button>
                   <span class="dl-gal-tools-sep" aria-hidden="true"></span>
-                  <button type="button" class="dl-gal-icon-btn" data-gal-settings title="插件设置与更新" aria-label="设置与更新">${ICONS.settings}</button>
+                  <button type="button" class="dl-gal-icon-btn" data-gal-settings title="设置、主角立绘与更新" aria-label="设置与主角立绘">${ICONS.settings}</button>
                   <button type="button" class="dl-gal-icon-btn" data-gal-opening title="开局设置" aria-label="开局设置">${ICONS.opening}</button>
                   <button type="button" class="dl-gal-icon-btn" data-gal-theme title="切换亮/暗毛玻璃" aria-label="切换亮暗主题">${ICONS.sun}</button>
                   <button type="button" class="dl-gal-icon-btn" data-gal-hide-ui title="隐藏界面 (H)" aria-label="隐藏界面">${ICONS.eyeOff}</button>
@@ -3369,6 +3553,97 @@ html[data-gal-theme="dark"] textarea::placeholder {
             toggleBtn.innerHTML = `${ICONS.stage}<span>Gal 舞台</span>`;
             toggleBtn.setAttribute('aria-label', '打开 Galgame 舞台');
             getHostDoc().body.appendChild(toggleBtn);
+        }
+
+        const hiddenHintEl = stageEl.querySelector('[data-gal-hidden-hint]');
+        let hiddenHintTimer = null;
+        let fxClearTimer = null;
+        let lastTriggeredBeatFxKey = '';
+        let settingsTab = 'general';
+        let pendingNewTurnBaselineIndex = -1;
+
+        function setUiHidden(hidden) {
+            const on = Boolean(hidden);
+            stageEl.classList.toggle('is-ui-hidden', on);
+            if (hideUiBtn) {
+                hideUiBtn.classList.toggle('is-active', on);
+                hideUiBtn.innerHTML = on ? ICONS.eye : ICONS.eyeOff;
+                hideUiBtn.title = on ? '显示界面 (H)' : '隐藏界面 (H)';
+            }
+            try {
+                getHostDoc()?.body?.classList?.toggle('dl-gal-ui-hidden', on && isOpen);
+            } catch {}
+            if (hiddenHintTimer) {
+                clearTimeout(hiddenHintTimer);
+                hiddenHintTimer = null;
+            }
+            if (hiddenHintEl) {
+                if (on) {
+                    hiddenHintEl.classList.add('is-shown');
+                    hiddenHintTimer = setTimeout(() => {
+                        hiddenHintTimer = null;
+                        hiddenHintEl.classList.remove('is-shown');
+                    }, 2000);
+                } else {
+                    hiddenHintEl.classList.remove('is-shown');
+                }
+            }
+        }
+
+        function triggerStageEffect(rawEffect) {
+            const ef = String(rawEffect || '').trim();
+            if (!ef) return;
+            const transientCls = ['dl-gal-fx-shake', 'dl-gal-fx-microshake', 'dl-gal-fx-flash', 'dl-gal-fx-crimson', 'dl-gal-fx-breathe'];
+            const persistCls = ['dl-gal-fx-dim', 'dl-gal-fx-glow'];
+            if (/清除|恢复|正常|关闭|none|clear|reset/i.test(ef)) {
+                stageEl.classList.remove(...transientCls, ...persistCls);
+                return;
+            }
+            if (/渐暗|暗沉|压暗|黑屏|dim|dark/i.test(ef)) {
+                stageEl.classList.remove('dl-gal-fx-glow');
+                stageEl.classList.add('dl-gal-fx-dim');
+                return;
+            }
+            if (/柔光|暖光|微光|圣光|辉光|glow|soft/i.test(ef)) {
+                stageEl.classList.remove('dl-gal-fx-dim');
+                stageEl.classList.add('dl-gal-fx-glow');
+                return;
+            }
+            let targetCls = 'dl-gal-fx-shake';
+            if (/微震|轻震|micro/i.test(ef)) targetCls = 'dl-gal-fx-microshake';
+            else if (/闪白|白光|爆闪|flash|white/i.test(ef)) targetCls = 'dl-gal-fx-flash';
+            else if (/闪红|血光|受伤|红光|crimson|blood/i.test(ef)) targetCls = 'dl-gal-fx-crimson';
+            else if (/呼吸|缓推|推进|breathe|zoom/i.test(ef)) targetCls = 'dl-gal-fx-breathe';
+
+            stageEl.classList.remove(...transientCls);
+            try { void stageEl.offsetWidth; } catch {}
+            stageEl.classList.add(targetCls);
+            if (fxClearTimer) clearTimeout(fxClearTimer);
+            const dur = targetCls === 'dl-gal-fx-breathe' ? 1700 : 750;
+            fxClearTimer = setTimeout(() => {
+                fxClearTimer = null;
+                stageEl.classList.remove(targetCls);
+            }, dur);
+        }
+
+        function showWaitingDialogue(userText = '', label = '命运推演中', tag = '已发送') {
+            stopTyping();
+            stopSkip();
+            cancelAuto();
+            beats = [];
+            choices = [];
+            syncChoicesVisibility();
+            dialogHeadEl.classList.remove('is-empty');
+            speakerEl.textContent = label;
+            speakerTagEl.textContent = tag;
+            speakerTagEl.style.display = '';
+            textEl.classList.remove('is-psych');
+            const preview = String(userText || '').trim().slice(0, 48);
+            textEl.innerHTML = preview
+                ? `<span style="opacity:.86">「${escapeHtml(preview)}${String(userText || '').trim().length > 48 ? '…' : ''}」</span><br><span style="opacity:.68;font-size:.92em">正在等待 AI 构思并演绎本幕剧情…</span>`
+                : '<span style="opacity:.78">正在等待 AI 构思并演绎本幕剧情…</span>';
+            progressEl.textContent = '…';
+            nextHintEl.textContent = 'AI 生成中…';
         }
 
         const msgStyleEl = stageEl.querySelector('[data-gal-msg-style]');
@@ -3594,34 +3869,76 @@ html[data-gal-theme="dark"] textarea::placeholder {
 
         function updateBackground(scene, state, force = false) {
             const assets = getAssets();
-            if (!assets) return;
+            const dMatcher = options?.matcher;
+            if (!assets && !dMatcher) return;
             const eff = resolveEffectiveScene(scene || lastScene, state);
             const parts = [eff.location, eff.time, eff.weather].filter(Boolean);
             sceneTextEl.textContent = parts.length ? parts.join(' · ') : '斗罗纪元';
 
             if (manualBgSlug && !force) return;
             const dState = options?.directorState;
+            const hasExplicitBeatBg = Boolean(scene?.fromDirectorBg && scene?.location);
             const dBg = dState?.background?.match;
-            const dBgPath = dBg?.matched ? (dBg.entry?.path || dBg.urls?.[0] || '') : '';
-            const bgKey = `${eff.era}|${dBgPath}|${eff.location}|${eff.time}|${eff.weather}`;
+            const dBgPath = (!hasExplicitBeatBg && dBg?.matched) ? (dBg.entry?.path || dBg.urls?.[0] || '') : '';
+            const bgKey = `${eff.era}|${hasExplicitBeatBg ? 'beat:' : ''}${dBgPath}|${eff.location}|${eff.time}|${eff.weather}`;
             if (!force && bgKey === lastBgKey) return;
             lastBgKey = bgKey;
 
+            // 1) 当本拍携带明确的 [背景:地点|时段] 指令时，优先直接按本拍地点+时段匹配（支持跨时代现代/星际场景实时切图）
+            if (hasExplicitBeatBg && dMatcher && typeof dMatcher.matchBackground === 'function') {
+                let beatMatch = dMatcher.matchBackground({
+                    location: scene.location,
+                    time: scene.time || eff.time,
+                    era: scene.era || eff.era,
+                });
+                if (!beatMatch?.matched) {
+                    beatMatch = dMatcher.matchBackground({
+                        location: scene.location,
+                        time: scene.time || eff.time,
+                        era: 'auto',
+                    });
+                }
+                if (beatMatch?.matched && beatMatch.urls?.length) {
+                    const bParts = [scene.location, scene.time || beatMatch.entry?.timeBucket].filter(Boolean);
+                    if (bParts.length) sceneTextEl.textContent = bParts.join(' · ');
+                    applyBgUrl(beatMatch.urls[0], beatMatch.urls.slice(1));
+                    if (scene.filter) triggerStageEffect(scene.filter);
+                    return;
+                }
+            }
+
+            // 2) 其次使用导演状态机已命中的背景
             if (dBg && dBg.matched && dBg.urls?.length) {
                 const dParts = [dState.background.location, dState.background.time].filter(Boolean);
                 if (dParts.length) sceneTextEl.textContent = dParts.join(' · ');
                 applyBgUrl(dBg.urls[0], dBg.urls.slice(1));
                 return;
             }
-            const bg = assets.resolveBackground({
-                era: eff.era,
-                location: eff.location,
-                timeOfDay: eff.time,
-                weather: eff.weather,
-                allowEraDefault: !bgA.style.backgroundImage && !bgB.style.backgroundImage,
-            });
-            if (bg && bg.url) {
-                applyBgUrl(bg.url, bg.fallbacks || []);
+
+            // 3) 若有场景地点但导演状态未命中，尝试通过 matcher 语义兜底（含跨时代）
+            if (eff.location && dMatcher && typeof dMatcher.matchBackground === 'function') {
+                const fallbackMatch = dMatcher.matchBackground({
+                    location: eff.location,
+                    time: eff.time || eff.weather,
+                    era: eff.era,
+                });
+                if (fallbackMatch?.matched && fallbackMatch.urls?.length) {
+                    applyBgUrl(fallbackMatch.urls[0], fallbackMatch.urls.slice(1));
+                    return;
+                }
+            }
+
+            if (assets && typeof assets.resolveBackground === 'function') {
+                const bg = assets.resolveBackground({
+                    era: eff.era,
+                    location: eff.location,
+                    timeOfDay: eff.time,
+                    weather: eff.weather,
+                    allowEraDefault: !bgA.style.backgroundImage && !bgB.style.backgroundImage,
+                });
+                if (bg && bg.url) {
+                    applyBgUrl(bg.url, bg.fallbacks || []);
+                }
             }
         }
 
@@ -4569,45 +4886,68 @@ html[data-gal-theme="dark"] textarea::placeholder {
                     const slot = item.slot;
                     let rec = actorNodes.get(item.name);
                     if (!rec) {
-                        const el = getHostDoc().createElement('div');
-                        el.className = 'dl-gal-actor is-entering';
-                        el.dataset.actor = item.name;
-                        el.dataset.framing = item.sprite.framing || '半身';
+                        const doc = getHostDoc();
+                        const wrap = doc.createElement('div');
+                        wrap.className = 'dl-gal-actor';
+                        wrap.dataset.actor = item.name;
+                        wrap.dataset.framing = item.sprite.framing || '半身';
 
-                        const imgA = getHostDoc().createElement('img');
-                        imgA.className = 'is-visible';
+                        const imgA = doc.createElement('img');
+                        const imgB = doc.createElement('img');
                         imgA.alt = item.name;
-                        imgA.decoding = 'async';
-                        const imgB = getHostDoc().createElement('img');
                         imgB.alt = item.name;
+                        imgA.decoding = 'async';
                         imgB.decoding = 'async';
-                        el.appendChild(imgA);
-                        el.appendChild(imgB);
-                        actorsEl.appendChild(el);
-
-                        let revealed = false;
+                        applyFramingClasses(imgA, item.sprite.framing);
+                        let fbIdx = 0;
+                        let enteredOnce = false;
+                        const fbs = item.sprite.fallbacks || [];
                         const revealActorSmoothly = () => {
-                            if (revealed) return;
-                            revealed = true;
-                            if (el.isConnected) {
-                                requestAnimationFrame(() => el.classList.remove('is-entering'));
+                            if (enteredOnce || !wrap.parentNode || wrap.classList.contains('is-exiting')) return;
+                            enteredOnce = true;
+                            if (imageCache.size >= 64) {
+                                const first = imageCache.keys().next().value;
+                                imageCache.delete(first);
+                            }
+                            if (imgA.src) imageCache.set(imgA.src, true);
+                            requestAnimationFrame(() => {
+                                if (wrap.parentNode && !wrap.classList.contains('is-exiting')) {
+                                    wrap.classList.add('is-entered');
+                                }
+                            });
+                        };
+                        imgA.onload = () => {
+                            if (typeof imgA.decode === 'function') {
+                                imgA.decode().then(revealActorSmoothly).catch(revealActorSmoothly);
+                            } else {
+                                revealActorSmoothly();
                             }
                         };
-                        attachImgWithFallback(imgA, item.sprite.url, item.sprite.fallbacks || [], revealActorSmoothly);
+                        imgA.onerror = () => {
+                            if (fbIdx < fbs.length) imgA.src = fbs[fbIdx++];
+                            else revealActorSmoothly();
+                        };
+                        imgA.src = item.sprite.url;
+                        imgA.classList.add('is-shown');
+                        wrap.appendChild(imgA);
+                        wrap.appendChild(imgB);
+                        actorsEl.appendChild(wrap);
 
                         rec = {
                             name: item.name,
-                            el,
+                            el: wrap,
+                            img: imgA,
                             imgA,
                             imgB,
-                            activeImg: 'A',
+                            activeImgSlot: 'a',
                             sprite: item.sprite,
                             lockedPeriod: item.lockedPeriod || '',
                             lockedFraming: item.lockedFraming || item.sprite.framing || '',
+                            slotIndex: item.castIdx,
+                            swapToken: 0,
                             lastMood: item.moodHint || '平静',
                             lastEra: era,
                             lastGbFp: '',
-                            slotIndex: item.castIdx,
                         };
                         actorNodes.set(item.name, rec);
                         recordActorSlug(item.name, item.sprite.slug);
@@ -4984,6 +5324,13 @@ html[data-gal-theme="dark"] textarea::placeholder {
                 lastScene = beat.scene;
                 updateBackground(beat.scene, state, false);
             }
+            if (beat?.fx) {
+                const fxKey = `${lastFloorKey}|${beatIndex}|${beat.fx}`;
+                if (fxKey !== lastTriggeredBeatFxKey) {
+                    lastTriggeredBeatFxKey = fxKey;
+                    triggerStageEffect(beat.fx);
+                }
+            }
             renderActorsForBeat(beatIndex, state);
             typeBeatHtml(beat.html || escapeHtml(beat.text), instant);
             if (activeDrawer === 'log') renderLogDrawer();
@@ -5038,7 +5385,7 @@ html[data-gal-theme="dark"] textarea::placeholder {
             }
         }
 
-        function renderUserSpriteDrawer() {
+        function renderUserSpriteDrawer(tabsHeaderHtml = '') {
             const assets = getAssets();
             const state = getState(api);
             const era = state?.era || 'D1';
@@ -5054,7 +5401,9 @@ html[data-gal-theme="dark"] textarea::placeholder {
             };
             const merged = getMergedUserSpriteConfig();
 
-            drawerTitleEl.textContent = `主角立绘设置（${playerName}）`;
+            drawerTitleEl.textContent = tabsHeaderHtml
+                ? `Gal 引擎设置 · 主角立绘（${playerName}）`
+                : `主角立绘设置（${playerName}）`;
             const charOptions = ['<option value="">— 不使用借壳模板 —</option>']
                 .concat(chars.map((c) => `<option value="${escapeHtml(c.name)}"${userSpriteCfg.proxyCharacter === c.name ? ' selected' : ''}>${escapeHtml(c.name)}（${c.bucket} · ${c.count}张差分）</option>`))
                 .join('');
@@ -5103,7 +5452,7 @@ html[data-gal-theme="dark"] textarea::placeholder {
                 `;
             }).join('');
 
-            drawerBodyEl.innerHTML = `
+            drawerBodyEl.innerHTML = `${tabsHeaderHtml}
               <div class="dl-gal-us-card">
                 <div class="dl-gal-us-row">
                   <span class="dl-gal-us-title">同屏显示主角立绘</span>
@@ -5177,8 +5526,9 @@ html[data-gal-theme="dark"] textarea::placeholder {
             if (enabledEl) {
                 enabledEl.addEventListener('change', () => {
                     userSpriteCfg.enabled = enabledEl.checked;
+                    options?.settingsBridge?.updateSettings?.({ showProtagonistSprite: enabledEl.checked });
                     commitAndRefresh();
-                    renderUserSpriteDrawer();
+                    renderUserSpriteDrawer(tabsHeaderHtml);
                 });
             }
             const modeEl = drawerBodyEl.querySelector('[data-us-mode]');
@@ -5213,7 +5563,7 @@ html[data-gal-theme="dark"] textarea::placeholder {
                         userSpriteCfg.customSprites[key.slice(5)] = val;
                     }
                     commitAndRefresh();
-                    renderUserSpriteDrawer();
+                    renderUserSpriteDrawer(tabsHeaderHtml);
                 });
             });
 
@@ -5234,7 +5584,7 @@ html[data-gal-theme="dark"] textarea::placeholder {
                             userBlobUrls[pendingSlotKey] = URLApi.createObjectURL(file);
                         }
                         commitAndRefresh();
-                        renderUserSpriteDrawer();
+                        renderUserSpriteDrawer(tabsHeaderHtml);
                     }
                     fileInput.value = '';
                 });
@@ -5270,8 +5620,9 @@ html[data-gal-theme="dark"] textarea::placeholder {
                     batchInput.value = '';
                     if (matched > 0) {
                         userSpriteCfg.enabled = true;
+                        options?.settingsBridge?.updateSettings?.({ showProtagonistSprite: true });
                         commitAndRefresh();
-                        renderUserSpriteDrawer();
+                        renderUserSpriteDrawer(tabsHeaderHtml);
                         const stEl = drawerBodyEl.querySelector('[data-us-batch-status]');
                         if (stEl) stEl.textContent = `✅ 已自动归位 ${matched} 张差分`;
                     } else if (batchStatusEl) {
@@ -5322,7 +5673,7 @@ html[data-gal-theme="dark"] textarea::placeholder {
                     if (key.startsWith('age:')) userSpriteCfg.ageSprites[key.slice(4)] = '';
                     else if (key.startsWith('mood:')) userSpriteCfg.customSprites[key.slice(5)] = '';
                     commitAndRefresh();
-                    renderUserSpriteDrawer();
+                    renderUserSpriteDrawer(tabsHeaderHtml);
                 });
             });
         }
@@ -5391,14 +5742,30 @@ html[data-gal-theme="dark"] textarea::placeholder {
             if (inp) inp.addEventListener('input', (e) => renderWardrobeDrawer(e.target.value));
         }
 
-        function renderSettingsDrawer(statusMessage = '') {
+        function renderSettingsDrawer(statusMessage = '', tabOverride = '') {
+            if (tabOverride === 'general' || tabOverride === 'protagonist') {
+                settingsTab = tabOverride;
+            }
             const bridge = options?.settingsBridge || {};
             const curSettings = bridge.getSettings ? bridge.getSettings() : {};
             const version = bridge.version || '1.2.0';
             const packs = options?.registry?.listPacks?.() || [];
             const activePackId = options?.registry?.activePackId || '';
 
-            drawerTitleEl.textContent = `设置与更新 (v${version})`;
+            drawerTitleEl.textContent = `设置与主角立绘 (v${version})`;
+
+            const tabsHtml = `
+              <div class="dl-gal-s-tabs" role="tablist">
+                <button type="button" class="dl-gal-s-tab${settingsTab === 'general' ? ' is-active' : ''}" data-s-tab="general">通用与更新</button>
+                <button type="button" class="dl-gal-s-tab${settingsTab === 'protagonist' ? ' is-active' : ''}" data-s-tab="protagonist">主角立绘设置</button>
+              </div>
+            `;
+
+            if (settingsTab === 'protagonist') {
+                renderUserSpriteDrawer(tabsHtml);
+                drawerTitleEl.textContent = `设置与主角立绘 (v${version})`;
+                return;
+            }
 
             const updateLine = latestUpdateInfo?.hasUpdate
                 ? `<div class="dl-gal-s-meta" style="color:#f87171;font-weight:600">发现新版本 v${escapeHtml(latestUpdateInfo.remoteVersion)}（当前 v${escapeHtml(version)}）</div>`
@@ -5417,6 +5784,7 @@ html[data-gal-theme="dark"] textarea::placeholder {
             `).join('');
 
             drawerBodyEl.innerHTML = `
+              ${tabsHtml}
               <div class="dl-gal-s-section">
                 <div class="dl-gal-s-title">版本与 GitHub 一键更新</div>
                 ${updateLine}
@@ -5442,6 +5810,7 @@ html[data-gal-theme="dark"] textarea::placeholder {
                   <input type="checkbox" data-s-toggle-hidetags ${curSettings.hideDirectorTagsInChat !== false ? 'checked' : ''} />
                 </label>
                 <div class="dl-gal-s-actions">
+                  <button type="button" class="dl-gal-s-btn" data-s-tab="protagonist">配置主角立绘 / OC 差分</button>
                   <button type="button" class="dl-gal-s-btn" data-s-reset-btn-pos>重置悬浮按钮位置</button>
                 </div>
               </div>
@@ -5462,6 +5831,18 @@ html[data-gal-theme="dark"] textarea::placeholder {
         }
 
         function toggleDrawer(kind) {
+            if (kind === 'user-sprite') {
+                if (activeDrawer === 'settings' && settingsTab === 'protagonist') {
+                    activeDrawer = '';
+                    drawerEl.classList.remove('is-open');
+                    return;
+                }
+                activeDrawer = 'settings';
+                settingsTab = 'protagonist';
+                drawerEl.classList.add('is-open');
+                renderSettingsDrawer('', 'protagonist');
+                return;
+            }
             if (activeDrawer === kind) {
                 activeDrawer = '';
                 drawerEl.classList.remove('is-open');
@@ -5471,7 +5852,6 @@ html[data-gal-theme="dark"] textarea::placeholder {
             drawerEl.classList.add('is-open');
             if (kind === 'log') renderLogDrawer();
             else if (kind === 'bg') renderBgDrawer('');
-            else if (kind === 'user-sprite') renderUserSpriteDrawer();
             else if (kind === 'wardrobe') renderWardrobeDrawer('');
             else if (kind === 'settings') renderSettingsDrawer('');
         }
@@ -5850,9 +6230,41 @@ html[data-gal-theme="dark"] textarea::placeholder {
             const state = getState(api);
             if (!loadOpts?.streaming) syncThemeAndFont();
             const campaignActive = Boolean(openingDismissedByUser || hasPlayedStoryTurn || isGenerating || hasCampaignStarted(state) || lastGoodSnapshot);
+
+            // 1) 流式直通：优先使用 SillyTavern STREAM_TOKEN_RECEIVED 传来的 liveStreamText！
+            const liveText = typeof loadOpts?.liveStreamText === 'string' ? loadOpts.liveStreamText : '';
+            if (loadOpts?.streaming && liveText) {
+                const curCtx = (getHostWin()?.SillyTavern || root.SillyTavern)?.getContext?.();
+                const chatLen = Array.isArray(curCtx?.chat) ? curCtx.chat.length : 0;
+                const streamFloorIdx = Math.max(chatLen, pendingNewTurnBaselineIndex + 1);
+                if (isBrokenOrEmptyAssistantText(liveText)) {
+                    // AI 正在输出 <Thought> 或 <style> 尚未出正文：保持清爽等待状态，绝不回退成上一楼！
+                    if (!beats.length) {
+                        speakerEl.textContent = '命运推演中';
+                        speakerTagEl.textContent = '思考中';
+                        speakerTagEl.style.display = '';
+                        textEl.innerHTML = '<span style="opacity:.8">AI 正在深度思考并构思本幕剧情，正文即将呈现…</span>';
+                        nextHintEl.textContent = 'AI 生成中…';
+                    }
+                    return;
+                }
+                const fp = `${streamFloorIdx}:stream:${liveText.length}:${liveText.slice(0, 60)}:${liveText.slice(-40)}`;
+                loadMessage(liveText, resetIndex, fp, loadOpts);
+                return;
+            }
+
             const latest = typeof options.readMessage === 'function'
                 ? { text: options.readMessage(), index: 0, swipeId: 0 }
                 : readLatestAssistantMessage({ allowOpeningFloor: !campaignActive });
+
+            // 2) 已发送新输入、等待新 AI 楼层期间：若 chat 中最新 AI 楼层仍是发送前的旧楼层，绝不闪回旧楼！
+            if (pendingNewTurnBaselineIndex >= 0 && isGenerating && latest.index <= pendingNewTurnBaselineIndex) {
+                return;
+            }
+            if (latest.index > pendingNewTurnBaselineIndex || !isGenerating || loadOpts?.forceLatest) {
+                pendingNewTurnBaselineIndex = -1;
+            }
+
             if (latest.text && !isBrokenOrEmptyAssistantText(latest.text)) {
                 const fp = `${latest.index}:${latest.swipeId ?? 0}:${latest.text.length}:${latest.text.slice(0, 60)}:${latest.text.slice(-40)}`;
                 loadMessage(latest.text, resetIndex, fp, loadOpts);
@@ -5914,8 +6326,27 @@ html[data-gal-theme="dark"] textarea::placeholder {
             toggleBtn.classList.add('is-hidden');
             syncBodyActiveClass(true);
             syncMobileLandscape(true);
+            // 重进 Gal 时同步酒馆最新输入框草稿与实时生成状态，绝不重置当前阅读进度
+            try {
+                const hostTa = getHostDoc()?.getElementById?.('send_textarea');
+                if (hostTa && inputEl && hostTa.value !== inputEl.value) {
+                    isSyncingInput = true;
+                    inputEl.value = hostTa.value;
+                    autoResizeInput();
+                    isSyncingInput = false;
+                }
+            } catch {
+                isSyncingInput = false;
+            }
+            const hostBusy = isHostGeneratingNow();
+            if (hostBusy !== isGenerating) {
+                setGenerating(hostBusy, hostBusy ? 'AI 正在演绎本幕剧情…' : '');
+            }
+            if (stageEl.classList.contains('is-ui-hidden')) {
+                setUiHidden(true);
+            }
             try { getHostStorage()?.setItem?.(MODE_STORAGE_KEY, '1'); } catch {}
-            refresh(true);
+            refresh(beats.length === 0);
         }
 
         function close() {
@@ -5923,6 +6354,7 @@ html[data-gal-theme="dark"] textarea::placeholder {
             cancelAuto();
             stopSkip();
             stopTyping();
+            setUiHidden(false);
             stageEl.classList.remove('is-open');
             toggleBtn.classList.remove('is-hidden');
             syncBodyActiveClass(false);
@@ -6057,7 +6489,6 @@ html[data-gal-theme="dark"] textarea::placeholder {
         });
         stageEl.querySelector('[data-gal-log]').addEventListener('click', () => toggleDrawer('log'));
         stageEl.querySelector('[data-gal-bg-pick]').addEventListener('click', () => toggleDrawer('bg'));
-        stageEl.querySelector('[data-gal-user-sprite]')?.addEventListener('click', () => toggleDrawer('user-sprite'));
         openingBtn.addEventListener('click', () => {
             if (isOpeningOpen) closeOpening(true);
             else openOpening(true);
@@ -6067,10 +6498,7 @@ html[data-gal-theme="dark"] textarea::placeholder {
             syncThemeAndFont();
         });
         hideUiBtn.addEventListener('click', () => {
-            const hidden = stageEl.classList.toggle('is-ui-hidden');
-            hideUiBtn.classList.toggle('is-active', hidden);
-            hideUiBtn.innerHTML = hidden ? ICONS.eye : ICONS.eyeOff;
-            hideUiBtn.title = hidden ? '显示界面 (H)' : '隐藏界面 (H)';
+            setUiHidden(!stageEl.classList.contains('is-ui-hidden'));
         });
         stageEl.querySelector('[data-gal-drawer-close]').addEventListener('click', () => {
             activeDrawer = '';
@@ -6129,6 +6557,13 @@ html[data-gal-theme="dark"] textarea::placeholder {
                 clearActors(true);
                 if (beats.length > 0) { buildTurnCast(getState(api)); renderBeat(beatIndex, true); }
                 renderWardrobeDrawer(drawerBodyEl.querySelector('[data-gal-wardrobe-search]')?.value || '');
+                return;
+            }
+            // Settings tab switch (通用与更新 <-> 主角立绘设置)
+            const sTabBtn = e.target.closest?.('[data-s-tab]');
+            if (sTabBtn) {
+                const nextTab = sTabBtn.getAttribute('data-s-tab') || 'general';
+                renderSettingsDrawer('', nextTab);
                 return;
             }
             // Settings & updater clicks
@@ -6260,6 +6695,9 @@ html[data-gal-theme="dark"] textarea::placeholder {
             openingDismissedByUser = true;
             hasPlayedStoryTurn = true;
             if (isOpeningOpen) closeOpening(true);
+            const curLatestChoice = readLatestAssistantMessage({ allowOpeningFloor: false });
+            pendingNewTurnBaselineIndex = Number.isInteger(curLatestChoice?.index) ? curLatestChoice.index : -1;
+            showWaitingDialogue(item.text, '命运推演中', '已发送');
             setGenerating(true, 'AI 正在演绎本幕剧情…');
             notifyStageGenStart('choice');
             isSyncingInput = true;
@@ -6274,7 +6712,11 @@ html[data-gal-theme="dark"] textarea::placeholder {
             } finally {
                 isSyncingInput = false;
             }
-            if (!sent) setGenerating(false);
+            if (!sent) {
+                pendingNewTurnBaselineIndex = -1;
+                setGenerating(false);
+                refresh(false);
+            }
         });
         stageEl.addEventListener('pointerdown', (e) => {
             pointerDownInUi = Boolean(e.target.closest?.('.dl-gal-topbar, .dl-gal-inputbar, .dl-gal-choices, .dl-gal-drawer, .dl-gal-opening-layer, .dl-gal-tip-pop, button, a, input, textarea, select, label, [data-tip]'));
@@ -6292,10 +6734,7 @@ html[data-gal-theme="dark"] textarea::placeholder {
                 if (sel && String(sel).trim().length > 0) return;
             } catch {}
             if (stageEl.classList.contains('is-ui-hidden')) {
-                stageEl.classList.remove('is-ui-hidden');
-                hideUiBtn.classList.remove('is-active');
-                hideUiBtn.innerHTML = ICONS.eyeOff;
-                hideUiBtn.title = '隐藏界面 (H)';
+                setUiHidden(false);
                 return;
             }
             if (skipMode) {
@@ -6356,12 +6795,20 @@ html[data-gal-theme="dark"] textarea::placeholder {
 
         function isHostGeneratingNow() {
             try {
+                if (typeof options?.isHostGenerating === 'function' && options.isHostGenerating()) return true;
                 const hw = getHostWin() || root;
+                const hd = getHostDoc();
                 if (hw?.is_send_press === true) return true;
-                const stopEl = getHostDoc()?.getElementById?.('mes_stop');
-                if (stopEl && stopEl.style?.display !== 'none') {
+                const ctx = (hw?.SillyTavern || root?.SillyTavern)?.getContext?.();
+                if (ctx?.streamingProcessor && !ctx.streamingProcessor.isFinished) return true;
+                const stopEl = hd?.getElementById?.('mes_stop');
+                if (stopEl && !stopEl.classList?.contains?.('displayNone') && stopEl.style?.display !== 'none') {
                     const cs = hw?.getComputedStyle?.(stopEl);
                     if (!cs || (cs.display !== 'none' && cs.visibility !== 'hidden')) return true;
+                }
+                const sendEl = hd?.getElementById?.('send_but');
+                if (sendEl && (sendEl.classList?.contains?.('displayNone') || sendEl.style?.display === 'none')) {
+                    return true;
                 }
             } catch {}
             return false;
@@ -6394,16 +6841,10 @@ html[data-gal-theme="dark"] textarea::placeholder {
             openingDismissedByUser = true;
             hasPlayedStoryTurn = true;
             if (isOpeningOpen) closeOpening(true);
-            if (!beats.length) {
-                dialogHeadEl.classList.remove('is-empty');
-                speakerEl.textContent = '命运推演中';
-                speakerTagEl.textContent = '已发送';
-                speakerTagEl.style.display = '';
-                textEl.classList.remove('is-psych');
-                textEl.textContent = val ? '行动已传达，正在生成本幕剧情…' : '正在续写本幕剧情…';
-                progressEl.textContent = '…';
-                nextHintEl.textContent = 'AI 生成中…';
-            }
+            // 记录发送前的最新 AI 楼层索引，并立刻切入清爽等待状态，绝不继续停留在上一条 AI 楼层！
+            const curLatestBeforeSend = readLatestAssistantMessage({ allowOpeningFloor: false });
+            pendingNewTurnBaselineIndex = Number.isInteger(curLatestBeforeSend?.index) ? curLatestBeforeSend.index : -1;
+            showWaitingDialogue(val, '命运推演中', val ? '已发送' : '续写中');
             setGenerating(true, val ? 'AI 正在演绎本幕剧情…' : 'AI 正在续写本幕剧情…');
             notifyStageGenStart('send');
 
@@ -6424,16 +6865,20 @@ html[data-gal-theme="dark"] textarea::placeholder {
             }
 
             if (!dispatched) {
+                pendingNewTurnBaselineIndex = -1;
                 setGenerating(false);
+                refresh(false);
                 return;
             }
             clearGenStartWatchdog();
             genStartWatchdog = setTimeout(() => {
                 genStartWatchdog = null;
                 if (isGenerating && !isHostGeneratingNow()) {
+                    pendingNewTurnBaselineIndex = -1;
                     setGenerating(false);
+                    refresh(false, { forceLatest: true });
                 }
-            }, 3500);
+            }, 8000);
         }
 
         if (inputEl) {
