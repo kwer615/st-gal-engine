@@ -37,6 +37,7 @@ test('catalog.json contains full 1105 pre-classified sprites and 312 backgrounds
             assert.ok(record.entries.length > 0, `${era}/${charName} has entries`);
             for (const entry of record.entries) {
                 assert.ok(entry.file && entry.path, `${era}/${charName} file/path`);
+                assert.ok(entry.path.startsWith('sp/'), `sprite path must use real sp/ prefix: ${entry.path}`);
                 assert.ok(['幼年', '少年', '青年', '成年', '巅峰'].includes(entry.ageStage), `valid ageStage for ${entry.file}`);
                 assert.ok(Array.isArray(entry.outfits) && entry.outfits.length > 0, `outfits for ${entry.file}`);
                 assert.ok(Array.isArray(entry.moods) && entry.moods.length > 0, `moods for ${entry.file}`);
@@ -45,6 +46,15 @@ test('catalog.json contains full 1105 pre-classified sprites and 312 backgrounds
                 assert.ok(['standard', 'comic'].includes(entry.artStyle), `artStyle for ${entry.file}`);
             }
         }
+    }
+    for (const [era, list] of Object.entries(catalog.backgrounds)) {
+        for (const bg of list) {
+            assert.ok(bg.path.startsWith('bg/'), `bg path must use real bg/ prefix (${era}): ${bg.path}`);
+        }
+    }
+    // Generic words must NEVER be aliases that falsely hijack normal prose
+    for (const dangerous of ['大师', '教皇', '胖子', '疯子', '蓝', '小三']) {
+        assert.equal(catalog.aliases[dangerous], undefined, `dangerous generic alias must be removed: ${dangerous}`);
     }
 });
 
@@ -68,6 +78,12 @@ test('protocol parser handles fullwidth/halfwidth tags, streaming tail strip, an
     assert.equal(parsed.commands[1].outfit, '礼服');
     assert.equal(parsed.commands[2].type, 'outfit');
     assert.equal(parsed.commands[2].outfit, '海神神装');
+
+    // Streaming partial-tag scrubbing (bare `[`, 1-char prefix `[背`, HTML-wrapped `<p>[背景:史莱克</p>`)
+    assert.equal(stripDirectorTags('你好世界[', { streaming: true }), '你好世界');
+    assert.equal(stripDirectorTags('你好世界[背', { streaming: true }), '你好世界');
+    assert.equal(stripDirectorTags('<p>小舞笑了笑。</p><p>[背景:史莱克学院</p>', { streaming: true }), '<p>小舞笑了笑。</p>');
+    assert.equal(stripDirectorTags('<p>[登场:小舞|位=中|情=微笑]</p><p>【小舞】{早安！}</p>', { streaming: true }), '<p>【小舞】{早安！}</p>');
 
     assert.equal(parsed.cleanText, '小舞：「快看，夕阳照过来了。」');
     assert.equal(stripDirectorTags(raw), '小舞：「快看，夕阳照过来了。」');

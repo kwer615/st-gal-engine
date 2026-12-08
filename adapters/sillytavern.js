@@ -337,20 +337,67 @@ export async function mountSillyTavernExtension({ baseUrl } = {}) {
     });
 
     // 8) Strip director tags in SillyTavern main chat bubbles (display-only)
-    const cleanVisibleChatTags = () => {
+    let isCurrentlyGenerating = false;
+
+    // 8) Clean visible [背景]/[登场]/[换装] tags in SillyTavern chat log (including live streaming chunks)
+    const cleanVisibleChatTags = (streaming = false) => {
         if (!settings.hideDirectorTagsInChat) return;
         const nodes = document.querySelectorAll('#chat .mes_text');
-        nodes.forEach((node) => {
-            if (node.dataset.dgeCleanedLen === String(node.innerHTML.length)) return;
-            const raw = node.innerHTML;
-            if (!/[\[【]\s*(?:背景|场景|登场|出场|立绘|表情|神情|换装|着装|退场|离场|清场|镜效|特效|纪元|时代|bg|enter|expr|outfit|leave|clear|fx|era)/i.test(raw)) {
-                node.dataset.dgeCleanedLen = String(raw.length);
+        if (!nodes || !nodes.length) return;
+        const targets = streaming ? [nodes[nodes.length - 1]] : Array.from(nodes);
+        targets.forEach((node) => {
+            if (!node) return;
+            const raw = String(node.innerHTML || '');
+            if (!streaming && node.dataset.dgeCleanedLen === String(raw.length)) return;
+            const hasFullTag = /[\[【]\s*(?:背景|场景|登场|出场|立绘|表情|神情|换装|服装|穿搭|退场|离场|清场|特写|聚焦|镜效|特效|纪元|时代|bg|char|expr|outfit|hide|clear|focus|fx|era)/i.test(raw);
+            const hasPartialTail = streaming && /[\[【][^\]]{0,48}(?:<\/(?:p|div|span|em|strong|i|b)>|\s|<br\s*\/?>)*$/i.test(raw);
+            if (!hasFullTag && !hasPartialTail) {
+                if (!streaming) node.dataset.dgeCleanedLen = String(raw.length);
                 return;
             }
-            const cleaned = stripDirectorTags(raw, { streaming: false });
-            if (cleaned !== raw) node.innerHTML = cleaned;
-            node.dataset.dgeCleanedLen = String(node.innerHTML.length);
+            const cleaned = stripDirectorTags(raw, { streaming });
+            if (cleaned !== raw) {
+                node.innerHTML = cleaned;
+            }
+            if (!streaming) {
+                node.dataset.dgeCleanedLen = String(node.innerHTML.length);
+            }
         });
+    };
+
+    // 8.5) Auto-collapse floor 0 opening frontend once the player has finished opening & started the story
+    const collapseCompletedOpeningInChat = () => {
+        const curCtx = getStContext() || ctx;
+        const chatArr = Array.isArray(curCtx?.chat) ? curCtx.chat : [];
+        const hasLaterTurn = chatArr.length >= 2 && chatArr.slice(1).some((m) => m && !m.is_system && String(m.mes || '').trim());
+        if (!hasLaterTurn) return;
+
+        // Also dismiss opening overlay inside Gal stage if it was still open
+        if (stageInst?.isOpeningOpen?.()) {
+            stageInst.markUserTurnDispatched?.();
+        }
+
+        const firstMesText = document.querySelector('#chat .mes[mesid="0"] .mes_text');
+        if (!firstMesText || firstMesText.querySelector('.dge-opening-collapsed')) return;
+
+        const hasOpeningIframe = Boolean(firstMesText.querySelector('iframe[srcdoc*="douluo-opening-shell-v1"], .douluo-opening-shell, [data-douluo-opening]'));
+        const rawFirstMes = String(chatArr[0]?.mes || '');
+        const isOpeningFloor = hasOpeningIframe
+            || (rawFirstMes.includes('douluo-opening-shell-v1') && !rawFirstMes.includes('douluo-opening-shell-v1:archived'));
+        if (!isOpeningFloor) return;
+
+        const details = document.createElement('details');
+        details.className = 'dge-opening-collapsed';
+        const summary = document.createElement('summary');
+        summary.textContent = '📜 开局设定已完成（点击展开 / 折叠开局界面）';
+        const bodyWrap = document.createElement('div');
+        bodyWrap.className = 'dge-opening-collapsed-body';
+        while (firstMesText.firstChild) {
+            bodyWrap.appendChild(firstMesText.firstChild);
+        }
+        details.appendChild(summary);
+        details.appendChild(bodyWrap);
+        firstMesText.appendChild(details);
     };
 
     // 9) Sync director state & refresh stage from SillyTavern chat events
@@ -372,7 +419,8 @@ export async function mountSillyTavernExtension({ baseUrl } = {}) {
                 text: String(m.mes || ''),
             }));
         directorState.replayTranscript(normalized);
-        cleanVisibleChatTags();
+        cleanVisibleChatTags(Boolean(loadOpts?.streaming));
+        collapseCompletedOpeningInChat();
 
         if (stageInst?.isOpen?.()) {
             stageInst.refresh(resetIndex, loadOpts);
@@ -391,27 +439,78 @@ export async function mountSillyTavernExtension({ baseUrl } = {}) {
     };
 
     let streamTimer = null;
+    const onMessageSent = () => {
+        if (!settings.enabled) return;
+        stageInst?.markUserTurnDispatched?.();
+        requestAnimationFrame(() => {
+            collapseCompletedOpeningInChat();
+            syncFromChat(false, { streaming: false });
+        });
+    };
     const onGenStart = () => {
-        if (!settings.enabled || !stageInst?.isOpen?.()) return;
-        stageInst.setGenerating?.(true, 'AI 正在演绎本幕剧情…');
+        if (!settings.enabled) return;
+        isCurrentlyGenerating = true;
+        const curCtx = getStContext() || ctx;
+        const chatArr = Array.isArray(curCtx?.chat) ? curCtx.chat : [];
+        if (chatArr.length >= 2) {
+            stageInst?.markUserTurnDispatched?.();
+        }
+        collapseCompletedOpeningInChat();
+        if (stageInst?.isOpen?.()) {
+            stageInst.setGenerating?.(true, 'AI 正在演绎本幕剧情…');
+        }
     };
     const onGenEnd = () => {
+        isCurrentlyGenerating = false;
         if (streamTimer) { clearTimeout(streamTimer); streamTimer = null; }
         stageInst?.setGenerating?.(false);
         requestAnimationFrame(() => syncFromChat(false, { streaming: false }));
     };
     const onStreamToken = () => {
-        if (!settings.enabled || !stageInst?.isOpen?.() || streamTimer) return;
+        if (!settings.enabled) return;
+        isCurrentlyGenerating = true;
+        cleanVisibleChatTags(true);
+        if (streamTimer) return;
         streamTimer = setTimeout(() => {
             streamTimer = null;
-            syncFromChat(false, { streaming: true });
-        }, 140);
+            cleanVisibleChatTags(true);
+            if (stageInst?.isOpen?.()) {
+                syncFromChat(false, { streaming: true });
+            }
+        }, 90);
     };
     cleanups.push(() => {
         if (streamTimer) { clearTimeout(streamTimer); streamTimer = null; }
     });
 
-    bindStEvent(ev.CHAT_CHANGED, () => requestAnimationFrame(() => { syncDirectorPrompt(); syncFromChat(true); }));
+    // Lightweight #chat observer: guarantees raw director tags never flash during streaming
+    // and floor-0 opening frontend auto-collapses even if SillyTavern re-renders the DOM.
+    const chatRootEl = document.getElementById('chat');
+    if (chatRootEl && typeof MutationObserver === 'function') {
+        let obsRaf = 0;
+        const chatObs = new MutationObserver(() => {
+            if (obsRaf) return;
+            obsRaf = requestAnimationFrame(() => {
+                obsRaf = 0;
+                if (!settings.enabled) return;
+                cleanVisibleChatTags(isCurrentlyGenerating);
+                collapseCompletedOpeningInChat();
+            });
+        });
+        chatObs.observe(chatRootEl, { childList: true, subtree: true, characterData: true });
+        cleanups.push(() => {
+            try { chatObs.disconnect(); } catch {}
+            if (obsRaf) cancelAnimationFrame(obsRaf);
+        });
+    }
+
+    bindStEvent(ev.CHAT_CHANGED, () => requestAnimationFrame(() => {
+        isCurrentlyGenerating = false;
+        stageInst?.resetChatSession?.();
+        syncDirectorPrompt();
+        syncFromChat(true);
+    }));
+    bindStEvent(ev.MESSAGE_SENT, onMessageSent);
     bindStEvent(ev.MESSAGE_RECEIVED, () => requestAnimationFrame(() => syncFromChat(true)));
     bindStEvent(ev.MESSAGE_EDITED, () => requestAnimationFrame(() => syncFromChat(false)));
     bindStEvent(ev.MESSAGE_SWIPED, () => requestAnimationFrame(() => syncFromChat(true)));

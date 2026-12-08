@@ -56,3 +56,40 @@
     line-height: 1.5;
     opacity: 0.78;
 }
+
+/* Auto-collapsed floor-0 opening frontend once campaign starts */
+.dge-opening-collapsed {
+    border: 1px solid rgba(180, 198, 232, 0.24);
+    border-radius: 12px;
+    background: rgba(20, 26, 40, 0.42);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    padding: 8px 12px;
+    margin: 4px 0;
+}
+
+.dge-opening-collapsed > summary {
+    cursor: pointer;
+    font-size: 12.5px;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    color: rgba(226, 236, 255, 0.88);
+    list-style: none;
+    user-select: none;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.dge-opening-collapsed > summary::-webkit-details-marker {
+    display: none;
+}
+
+.dge-opening-collapsed[open] > .dge-opening-collapsed-body {
+    margin-top: 10px;
+}
+
+/* Sprite horizontal auto-mirror (left/right inward facing) */
+#douluo-gal-stage-root .dl-gal-actor.is-mirrored img {
+    transform: scaleX(-1);
+}

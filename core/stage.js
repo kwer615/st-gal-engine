@@ -548,7 +548,7 @@ export function createGalStageEngine() {
      * 以及尾部半截 HTML 标签、未封口对白【人物名】{... 与心理独白【人物名】（...，彻底杜绝流式输出时裸露原始代码符号。
      */
     function sanitizeStreamingRawText(rawText) {
-        let s = String(rawText || "");
+        let s = stripDirectorTags(String(rawText || ""), { streaming: true });
         if (!s) return "";
 
         const BLOCK_TAGS = [
@@ -3401,6 +3401,9 @@ html[data-gal-theme="dark"] textarea::placeholder {
             if (!isUserActor) {
                 return assets.resolveSprite(name, opts);
             }
+            if (options?.directorState && !options.directorState.settings?.showProtagonistSprite) {
+                return null;
+            }
             const cfg = getMergedUserSpriteConfig();
             if (cfg.enabled === false) return null;
             const rawPlayerName = String(state?.player?.name || '').trim();
@@ -3537,12 +3540,13 @@ html[data-gal-theme="dark"] textarea::placeholder {
             sceneTextEl.textContent = parts.length ? parts.join(' · ') : '斗罗纪元';
 
             if (manualBgSlug && !force) return;
-            const bgKey = `${eff.era}|${eff.location}|${eff.time}|${eff.weather}`;
+            const dState = options?.directorState;
+            const dBg = dState?.background?.match;
+            const dBgPath = dBg?.matched ? (dBg.entry?.path || dBg.urls?.[0] || '') : '';
+            const bgKey = `${eff.era}|${dBgPath}|${eff.location}|${eff.time}|${eff.weather}`;
             if (!force && bgKey === lastBgKey) return;
             lastBgKey = bgKey;
 
-            const dState = options?.directorState;
-            const dBg = dState?.background?.match;
             if (dBg && dBg.matched && dBg.urls?.length) {
                 const dParts = [dState.background.location, dState.background.time].filter(Boolean);
                 if (dParts.length) sceneTextEl.textContent = dParts.join(' · ');
@@ -3980,10 +3984,91 @@ html[data-gal-theme="dark"] textarea::placeholder {
             }
         }
 
+        function hasActiveDirectorStage() {
+            const dState = options?.directorState;
+            if (!dState) return false;
+            return Boolean(
+                (Array.isArray(dState.lastCommands) && dState.lastCommands.length > 0)
+                || dState.slots?.left
+                || dState.slots?.center
+                || dState.slots?.right
+                || dState.hiddenProtagonist
+            );
+        }
+
+        function getDirectorResolvedActors(activeSpeaker) {
+            const dState = options?.directorState;
+            if (!dState) return [];
+            const snap = dState.getSnapshot();
+            const orderKeys = ['left', 'center', 'right'].filter((k) => snap.slots?.[k]?.match?.matched && snap.slots[k].match.urls?.length);
+            if (orderKeys.length === 0) return [];
+            const totalSeats = orderKeys.length;
+            const framings = orderKeys.map((k) => snap.slots[k].match.entry?.framing || '半身');
+            const computedSlots = computeSlotLayout(totalSeats, framings);
+            const spNorm = String(activeSpeaker || '').trim();
+
+            return orderKeys.map((slotKey, idx) => {
+                const s = snap.slots[slotKey];
+                const m = s.match;
+                const charName = s.character || m.canonicalName || m.character || slotKey;
+                const canonName = m.canonicalName || charName;
+                const isSpeaking = Boolean(spNorm && (spNorm === charName || spNorm === canonName));
+                const slotPos = computedSlots[idx] || computedSlots[0];
+                // Preserve exact director slot horizontal anchor when 3-slot explicit placement is used
+                const forcedLeft = totalSeats === 1
+                    ? 50
+                    : totalSeats === 2
+                        ? (slotKey === 'left' ? 31 : slotKey === 'right' ? 69 : slotPos.left)
+                        : (slotKey === 'left' ? 22 : slotKey === 'center' ? 50 : 78);
+                return {
+                    name: charName,
+                    canonicalName: canonName,
+                    slotKey,
+                    castIdx: idx,
+                    isSpeaking,
+                    isFocused: isSpeaking || totalSeats === 1,
+                    lockedPeriod: m.entry?.period || '',
+                    lockedFraming: m.entry?.framing || '半身',
+                    moodHint: s.mood || '平静',
+                    gbFp: '',
+                    slot: Object.assign({}, slotPos, { left: forcedLeft }),
+                    sprite: {
+                        url: m.urls[0],
+                        fallbacks: m.urls.slice(1),
+                        framing: m.entry?.framing || '半身',
+                        period: m.entry?.period || '',
+                        desc: m.entry?.desc || '',
+                        slug: m.entry?.file || charName,
+                        canonicalName: canonName,
+                        autoMirror: Boolean(m.autoMirror),
+                        entry: m.entry,
+                    },
+                };
+            });
+        }
+
         function buildTurnCast(state) {
             turnCast.length = 0;
             const assets = getAssets();
             if (!assets) return;
+
+            // 导演指令优先：本轮有 [登场]/[表情]/[换装]/[清场] 时严格服从导演状态机，绝不扫旁白乱猜角色！
+            if (hasActiveDirectorStage()) {
+                const dirActors = getDirectorResolvedActors('');
+                for (let i = 0; i < dirActors.length; i++) {
+                    const a = dirActors[i];
+                    turnCast.push({
+                        name: a.name,
+                        isUser: false,
+                        isShadow: false,
+                        sampleSp: a.sprite,
+                        firstBeat: 0,
+                        aliases: [a.name, a.canonicalName].filter(Boolean),
+                    });
+                }
+                return;
+            }
+
             const era = state?.era || 'D1';
             const rawCandidates = [];
             const playerRealName = String(state?.player?.name || '').trim();
@@ -4007,7 +4092,7 @@ html[data-gal-theme="dark"] textarea::placeholder {
                         ageStage: ownAgeStage || scAge,
                         preferredPeriod: lockedOutfit?.period || '',
                         preferredFraming: lockedOutfit?.framing || '',
-                        allowNpcFallback: true,
+                        allowNpcFallback: false,
                     });
                     if (!testSp) continue;
                     rawCandidates.push({
@@ -4020,19 +4105,19 @@ html[data-gal-theme="dark"] textarea::placeholder {
                 }
             }
 
-            // 同时扫描纯旁白中具名登场的全部角色（不仅包含 state.relationships 已记录角色，也覆盖 SPRITE_CATALOG 全系原作/AI角色池与别名！），
-            // 确保中段新出场或仅做动作未带【】标签的角色同样能精准显形登场！
+            // 非导演模式兜底：仅对本轮明确在场（state.relationships 中 present !== false）的具名角色做旁白补全，绝不跨纪元瞎抓无关人名
             function findExistingCanonEntry(canonName, matchedToken) {
                 for (const c of rawCandidates) {
                     if (c.name === canonName || (matchedToken && c.name === matchedToken)) return c;
-                    if (!c.isUser && !c.isShadow && c.sampleSp?.character === canonName) return c;
+                    if (!c.isUser && !c.isShadow && c.sampleSp?.canonicalName === canonName) return c;
                 }
                 return null;
             }
 
-            const narCandidateNames = new Map(); // canonicalName -> { firstBeat, tokens: Set }
+            const narCandidateNames = new Map();
             const relList = Array.isArray(state?.relationships) ? state.relationships : [];
             for (const rel of relList) {
+                if (rel?.present === false) continue;
                 const rName = String(rel?.name || '').trim();
                 if (!rName) continue;
                 const ex = findExistingCanonEntry(rName, rName);
@@ -4046,33 +4131,6 @@ html[data-gal-theme="dark"] textarea::placeholder {
                     if (b && b.kind === 'narration' && b.text && b.text.includes(rName)) {
                         narCandidateNames.set(rName, { firstBeat: bi, tokens: new Set([rName]) });
                         break;
-                    }
-                }
-            }
-
-            if (typeof assets.findMentionedCharacters === 'function') {
-                for (let bi = 0; bi < beats.length; bi++) {
-                    const b = beats[bi];
-                    if (!b || b.kind !== 'narration' || !b.text) continue;
-                    const hits = assets.findMentionedCharacters(b.text, era);
-                    for (const h of hits) {
-                        if (!h || !h.name) continue;
-                        // 若该原作角色就是主角本人且已有主角槽位，跳过重复入表
-                        if ((playerRealName && h.name === playerRealName) || (personaName && h.name === personaName)) {
-                            if (rawCandidates.some((c) => c.isUser || c.name === h.name)) continue;
-                        }
-                        const ex = findExistingCanonEntry(h.name, h.matchedToken);
-                        if (ex) {
-                            if (!Array.isArray(ex.aliases)) ex.aliases = [ex.name];
-                            if (!ex.aliases.includes(h.name)) ex.aliases.push(h.name);
-                            if (h.matchedToken && !ex.aliases.includes(h.matchedToken)) ex.aliases.push(h.matchedToken);
-                            continue;
-                        }
-                        if (!narCandidateNames.has(h.name)) {
-                            narCandidateNames.set(h.name, { firstBeat: bi, tokens: new Set([h.name, h.matchedToken]) });
-                        } else {
-                            narCandidateNames.get(h.name).tokens.add(h.matchedToken);
-                        }
                     }
                 }
             }
@@ -4412,7 +4470,7 @@ html[data-gal-theme="dark"] textarea::placeholder {
                     preferredPeriod: existing?.lockedPeriod || outfitMem?.period || '',
                     preferredFraming: existing?.lockedFraming || outfitMem?.framing || '',
                     preferredSlug: existing?.sprite?.slug || '',
-                    allowNpcFallback: !b.isUser,
+                    allowNpcFallback: false,
                 }, state);
                 if (sp && sp.url) preloadImage(sp.url, sp.fallbacks || []);
             }
@@ -4427,6 +4485,100 @@ html[data-gal-theme="dark"] textarea::placeholder {
             const activeIsUser = !!(curBeat && curBeat.isUser);
             const era = state?.era || 'D1';
             const curLoc = String(lastScene?.location || state?.location || '');
+
+            // 导演指令严格优先：一旦有 [登场]/[表情]/[换装]/[退场]/[清场]，100% 只渲染导演状态机的确切槽位，彻底杜绝旁白误抓与立绘乱出！
+            if (hasActiveDirectorStage()) {
+                const dirResolved = getDirectorResolvedActors(activeSpeaker);
+                const keepNames = new Set(dirResolved.map((it) => it.name));
+                actorOrder.length = 0;
+                for (const it of dirResolved) actorOrder.push(it.name);
+
+                for (const nm of Array.from(actorNodes.keys())) {
+                    if (!keepNames.has(nm)) retireActorNode(nm, false);
+                }
+                if (dirResolved.length === 0) {
+                    clearActors(false);
+                    return;
+                }
+
+                const anySpeaking = dirResolved.some((it) => it.isSpeaking);
+                dirResolved.forEach((item) => {
+                    const slot = item.slot;
+                    let rec = actorNodes.get(item.name);
+                    if (!rec) {
+                        const el = getHostDoc().createElement('div');
+                        el.className = 'dl-gal-actor is-entering';
+                        el.dataset.actor = item.name;
+                        el.dataset.framing = item.sprite.framing || '半身';
+
+                        const imgA = getHostDoc().createElement('img');
+                        imgA.className = 'is-visible';
+                        imgA.alt = item.name;
+                        imgA.decoding = 'async';
+                        const imgB = getHostDoc().createElement('img');
+                        imgB.alt = item.name;
+                        imgB.decoding = 'async';
+                        el.appendChild(imgA);
+                        el.appendChild(imgB);
+                        actorsEl.appendChild(el);
+
+                        let revealed = false;
+                        const revealActorSmoothly = () => {
+                            if (revealed) return;
+                            revealed = true;
+                            if (el.isConnected) {
+                                requestAnimationFrame(() => el.classList.remove('is-entering'));
+                            }
+                        };
+                        attachImgWithFallback(imgA, item.sprite.url, item.sprite.fallbacks || [], revealActorSmoothly);
+
+                        rec = {
+                            name: item.name,
+                            el,
+                            imgA,
+                            imgB,
+                            activeImg: 'A',
+                            sprite: item.sprite,
+                            lockedPeriod: item.lockedPeriod || '',
+                            lockedFraming: item.lockedFraming || item.sprite.framing || '',
+                            lastMood: item.moodHint || '平静',
+                            lastEra: era,
+                            lastGbFp: '',
+                            slotIndex: item.castIdx,
+                        };
+                        actorNodes.set(item.name, rec);
+                        recordActorSlug(item.name, item.sprite.slug);
+                        const isCachedOrHeadless = imageCache.has(item.sprite.url)
+                            || (imgA.complete && imgA.naturalWidth > 0)
+                            || typeof Image !== 'function'
+                            || Boolean(root?.navigator?.userAgent && /linkedom|jsdom|node/i.test(String(root.navigator.userAgent)));
+                        if (isCachedOrHeadless) revealActorSmoothly();
+                        else setTimeout(revealActorSmoothly, 2500);
+                    } else {
+                        if (rec.sprite?.url !== item.sprite.url) {
+                            swapImgSmooth(rec, item.sprite.url, item.sprite.fallbacks || [], item.sprite.framing);
+                            recordActorSlug(item.name, item.sprite.slug);
+                        }
+                        rec.sprite = item.sprite;
+                        rec.lockedPeriod = item.lockedPeriod || rec.lockedPeriod || '';
+                        rec.lockedFraming = item.lockedFraming || item.sprite.framing || rec.lockedFraming || '';
+                        rec.lastMood = item.moodHint || rec.lastMood || '平静';
+                        rec.lastEra = era;
+                        rec.slotIndex = item.castIdx;
+                    }
+
+                    rec.el.style.setProperty('--gal-left', `${slot.left}%`);
+                    rec.el.style.setProperty('--gal-scale', String(slot.scale));
+                    rec.el.style.setProperty('--gal-bottom', `${slot.bottomVh}vh`);
+                    rec.el.style.setProperty('--gal-height', slot.heightCss);
+
+                    const shouldDim = anySpeaking && !item.isSpeaking;
+                    rec.el.classList.toggle('is-active', Boolean(item.isFocused));
+                    rec.el.classList.toggle('is-dimmed', Boolean(shouldDim));
+                    rec.el.classList.toggle('is-mirrored', Boolean(item.sprite?.autoMirror));
+                });
+                return;
+            }
 
             // 旁白如果明确描写某位本轮在场角色的神态/动作（排除回忆/传闻与提前抢跑），才让该角色登场亮起
             let narrationMentioned = '';

@@ -54,8 +54,9 @@ const STYLE_MAP = {
 // Matches both [...] and 【...】 director directives.
 const DIRECTOR_TAG_RX = /[\[【]\s*(背景|场景|BG|登场|立绘|出场|CHAR|表情|神情|EXPR|换装|服装|穿搭|OUTFIT|退场|离场|HIDE|清场|CLEAR|特写|聚焦|FOCUS|镜效|特效|FX|纪元|时代|ERA)(?:\s*[:：]\s*([^\]】\r\n]*))?\s*[\]】]/gi;
 
-// Streaming guard: strips an incomplete trailing director tag while tokens arrive.
-const TRAILING_PARTIAL_TAG_RX = /[\[【]\s*(?:背景|场景|BG|登场|立绘|出场|CHAR|表情|神情|EXPR|换装|服装|穿搭|OUTFIT|退场|离场|HIDE|清场|CLEAR|特写|聚焦|FOCUS|镜效|特效|FX|纪元|时代|ERA)(?:[:：][^\]】\r\n]*)?$/i;
+// Streaming guard: strips an incomplete trailing director tag while tokens arrive,
+// including bare opening bracket `[`, 1-char prefixes (`[背`, `[登`, `[表`...), or HTML-wrapped tail `<p>[背景:史莱克</p>`.
+const TRAILING_PARTIAL_TAG_RX = /[\[【]\s*(?:(?:背景|场景|BG|登场|立绘|出场|CHAR|表情|神情|EXPR|换装|服装|穿搭|OUTFIT|退场|离场|HIDE|清场|CLEAR|特写|聚焦|FOCUS|镜效|特效|FX|纪元|时代|ERA)(?:[:：][^\]】\r\n<]*)?|(?:背|场|登|立|出|表|神|换|服|穿|退|离|清|特|聚|镜|纪|时|b|bg|c|ch|cha|cl|cle|clea|e|ex|exp|er|f|fo|foc|focu|fx|h|hi|hid|o|ou|out|outf|outfi)?)?(?=(?:\s*<\/(?:p|div|span|em|strong|i|b)>|\s*<br\s*\/?>)*\s*$)/i;
 
 function normalizeKey(k) {
     const key = String(k || '').trim().toLowerCase();
@@ -270,10 +271,14 @@ function buildCommand(type, primary, params, raw) {
     }
 }
 
-export function stripDirectorTags(rawText) {
-    return String(rawText || '')
-        .replace(DIRECTOR_TAG_RX, '')
-        .replace(TRAILING_PARTIAL_TAG_RX, '')
+export function stripDirectorTags(rawText, options = {}) {
+    const streaming = options?.streaming !== false;
+    let out = String(rawText || '').replace(DIRECTOR_TAG_RX, '');
+    if (streaming) {
+        out = out.replace(TRAILING_PARTIAL_TAG_RX, '');
+    }
+    return out
+        .replace(/<p>\s*(?:<br\s*\/?>\s*)*<\/p>/gi, '')
         .replace(/[ \t]+\n/g, '\n')
         .replace(/\n{3,}/g, '\n\n')
         .trim();
