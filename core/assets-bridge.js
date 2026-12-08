@@ -277,30 +277,38 @@ export function createAssetsBridge({ matcher, state, registry }) {
         const s = String(text || '');
         if (!s) return [];
         const cat = getCatalog();
-        const hits = [];
-        const seen = new Set();
+        const hitsByCanon = new Map();
+        const scopes = Object.keys(cat?.sprites || {});
+        const orderedScopes = [
+            ...(scopes.includes(era) ? [era] : []),
+            ...scopes.filter((sc) => sc !== era),
+        ];
 
-        const checkGroup = (group) => {
-            if (!group) return;
-            for (const name of Object.keys(group)) {
-                if (name.length < 2 || seen.has(name)) continue;
-                if (s.includes(name)) {
-                    seen.add(name);
-                    hits.push(name);
-                }
+        const recordHit = (canonName, token, pos) => {
+            if (!canonName || !token || pos < 0) return;
+            const prev = hitsByCanon.get(canonName);
+            if (!prev || pos > prev.pos || (pos === prev.pos && token.length > prev.matchedToken.length)) {
+                hitsByCanon.set(canonName, { name: canonName, matchedToken: token, pos });
             }
         };
 
-        checkGroup(cat?.sprites?.[era]);
-        for (const [alias, target] of Object.entries(cat?.aliases || {})) {
-            if (alias.length >= 2 && s.includes(alias) && !seen.has(target)) {
-                if (cat?.sprites?.[era]?.[target]) {
-                    seen.add(target);
-                    hits.push(target);
-                }
+        for (const sc of orderedScopes) {
+            const group = cat?.sprites?.[sc];
+            if (!group) continue;
+            for (const name of Object.keys(group)) {
+                if (name.length < 2) continue;
+                const idx = s.lastIndexOf(name);
+                if (idx >= 0) recordHit(name, name, idx);
             }
         }
-        return hits;
+        for (const [alias, target] of Object.entries(cat?.aliases || {})) {
+            if (alias.length < 2) continue;
+            const idx = s.lastIndexOf(alias);
+            if (idx < 0) continue;
+            const hasTarget = orderedScopes.some((sc) => Boolean(cat?.sprites?.[sc]?.[target]));
+            if (hasTarget) recordHit(target, alias, idx);
+        }
+        return [...hitsByCanon.values()].sort((a, b) => a.pos - b.pos);
     }
 
     function matchUserSpriteSlotByFilename(filename) {

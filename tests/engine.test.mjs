@@ -271,6 +271,33 @@ test('assetsBridge connects 7D matcher + directorState + protagonist default OFF
     assert.match(stageSrc, /data-gal-settings/, 'settings & updater icon must exist in top-right toolbar');
 });
 
+test('real ES module entry point import & export contract (index.js -> adapters/sillytavern.js -> core/stage.js)', async () => {
+    const manifest = JSON.parse(fs.readFileSync(path.join(EXT_ROOT, 'manifest.json'), 'utf8'));
+    assert.equal(manifest.version, '1.0.0', 'version must stay pinned at 1.0.0 before formal release');
+
+    const entryMod = await import('../index.js');
+    assert.equal(typeof entryMod.bootstrap, 'function', 'index.js must export bootstrap()');
+
+    const adapterMod = await import('../adapters/sillytavern.js');
+    assert.equal(typeof adapterMod.mountSillyTavernAdapter, 'function', 'adapters/sillytavern.js must export mountSillyTavernAdapter');
+    assert.equal(typeof adapterMod.mountSillyTavernExtension, 'function', 'adapters/sillytavern.js must export mountSillyTavernExtension');
+    assert.equal(adapterMod.mountSillyTavernAdapter, adapterMod.mountSillyTavernExtension);
+
+    const stageMod = await import('../core/stage.js');
+    assert.equal(typeof stageMod.mountGalStage, 'function', 'core/stage.js must export mountGalStage');
+    assert.equal(typeof stageMod.DouluoGalStage?.mount, 'function', 'core/stage.js must export DouluoGalStage.mount');
+
+    // Verify findMentionedCharacters returns { name, matchedToken, pos } objects expected by core/stage.js
+    const matcher = new AssetMatcher(catalog);
+    const directorState = new GalStageState(matcher, { era: 'D1' });
+    const bridge = createAssetsBridge({ matcher, directorState });
+    const hits = bridge.findMentionedCharacters('小舞轻轻一笑，身旁的古月娜微微颔首', 'D1');
+    assert.ok(hits.length >= 2, 'must detect both same-era and cross-era character mentions');
+    assert.equal(typeof hits[0].name, 'string');
+    assert.equal(typeof hits[0].matchedToken, 'string');
+    assert.equal(typeof hits[0].pos, 'number');
+});
+
 test('zero Tavern Helper / JS-Slash-Runner coupling in executable plugin code', () => {
     const filesToCheck = [
         'index.js',

@@ -86,7 +86,8 @@ function readEffectiveEra(settings, ctx) {
     return 'D1';
 }
 
-export async function mountSillyTavernExtension({ baseUrl }) {
+export async function mountSillyTavernExtension({ baseUrl } = {}) {
+    const resolvedBaseUrl = baseUrl || new URL('../', import.meta.url).href;
     const ctx = getStContext();
     if (!ctx) {
         console.warn(`[${EXTENSION_ID}] SillyTavern.getContext() unavailable.`);
@@ -96,13 +97,13 @@ export async function mountSillyTavernExtension({ baseUrl }) {
     const cleanups = [];
 
     // 1) Load local manifest & built-in structured catalog
-    const manifest = (await readLocalManifest(baseUrl)) || {
-        version: '1.2.0',
+    const manifest = (await readLocalManifest(resolvedBaseUrl)) || {
+        version: '1.0.0',
         homePage: 'https://github.com/kwer615/st-gal-engine',
     };
-    const extensionName = detectExtensionNameFromUrl(baseUrl, `third-party/${EXTENSION_ID}`);
+    const extensionName = detectExtensionNameFromUrl(resolvedBaseUrl, 'third-party/st-gal-engine');
 
-    const catalogUrl = new URL('./data/catalog.json', baseUrl).href;
+    const catalogUrl = new URL('./data/catalog.json', resolvedBaseUrl).href;
     const res = await fetch(catalogUrl, { cache: 'no-cache' });
     if (!res.ok) {
         throw new Error(`[${EXTENSION_ID}] Failed to load catalog.json (${res.status})`);
@@ -498,3 +499,5 @@ export async function mountSillyTavernExtension({ baseUrl }) {
         },
     };
 }
+
+export const mountSillyTavernAdapter = mountSillyTavernExtension;

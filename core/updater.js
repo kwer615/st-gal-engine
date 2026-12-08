@@ -25,7 +25,7 @@ export function parseGitHubRepo(urlStr) {
     return { owner: m[1], repo: m[2] };
 }
 
-export function detectExtensionNameFromUrl(moduleUrl, fallbackName = 'third-party/douluo-gal-engine') {
+export function detectExtensionNameFromUrl(moduleUrl, fallbackName = 'third-party/st-gal-engine') {
     try {
         const pathname = new URL(moduleUrl).pathname;
         const m = pathname.match(/\/scripts\/extensions\/(third-party\/[^/]+)/i);
