@@ -96,16 +96,22 @@ export async function checkRemoteUpdate({ localVersion = '1.0.0', repoUrl = '' }
 }
 
 export async function performSillyTavernUpdate({ extensionName, getRequestHeaders } = {}) {
-    const name = String(extensionName || 'third-party/douluo-gal-engine').trim();
+    const preferred = String(extensionName || 'third-party/st-gal-engine').trim();
+    const candidateNames = [...new Set([
+        preferred,
+        'third-party/st-gal-engine',
+        'third-party/douluo-gal-engine',
+        preferred.replace(/^third-party\//, ''),
+    ].filter(Boolean))];
     const headers = typeof getRequestHeaders === 'function'
         ? getRequestHeaders()
         : { 'Content-Type': 'application/json' };
 
-    const tryScope = async (isGlobal) => {
+    const tryScope = async (extName, isGlobal) => {
         const res = await fetch('/api/extensions/update', {
             method: 'POST',
             headers,
-            body: JSON.stringify({ extensionName: name, global: isGlobal }),
+            body: JSON.stringify({ extensionName: extName, global: isGlobal }),
         });
         const text = await res.text().catch(() => '');
         let data = null;
@@ -113,10 +119,17 @@ export async function performSillyTavernUpdate({ extensionName, getRequestHeader
         return { ok: res.ok, status: res.status, data, text };
     };
 
-    let result = await tryScope(false);
-    if (!result.ok && (result.status === 404 || result.status === 500)) {
-        const retry = await tryScope(true);
-        if (retry.ok) result = retry;
+    let result = null;
+    for (const candidate of candidateNames) {
+        result = await tryScope(candidate, false);
+        if (result.ok) break;
+        if (result.status === 404 || result.status === 500 || result.status === 400) {
+            const retryGlobal = await tryScope(candidate, true);
+            if (retryGlobal.ok) {
+                result = retryGlobal;
+                break;
+            }
+        }
     }
 
     if (!result.ok) {

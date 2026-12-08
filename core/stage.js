@@ -7,7 +7,7 @@
  * 4. 精准地点/人物立绘匹配、按半身/七分身/全身景别锚定站位、持久 DOM 复用与无卡顿渲染
  * 5. 将开局前端无缝嵌入 Gal 舞台内部，提交后自动衔接到首章剧情
  */
-import { stripDirectorTags } from './protocol.js';
+import { stripDirectorTags, stripNonProseBlocks } from './protocol.js';
 
 const root = typeof window !== 'undefined' ? window : globalThis;
 let _injectedAssetsBridge = null;
@@ -548,7 +548,7 @@ export function createGalStageEngine() {
      * 以及尾部半截 HTML 标签、未封口对白【人物名】{... 与心理独白【人物名】（...，彻底杜绝流式输出时裸露原始代码符号。
      */
     function sanitizeStreamingRawText(rawText) {
-        let s = stripDirectorTags(String(rawText || ""), { streaming: true });
+        let s = stripDirectorTags(stripNonProseBlocks(String(rawText || ""), { streaming: true }), { streaming: true });
         if (!s) return "";
 
         const BLOCK_TAGS = [
@@ -786,7 +786,7 @@ export function createGalStageEngine() {
             const openingHtml = extractOpeningHtmlFromRaw(origRawStr);
             return { isOpening: true, openingHtml, scene: null, styles: [], choices: [], beats: [] };
         }
-        const rawStr = stripDirectorTags(origRawStr, { streaming: Boolean(parseOpts?.streaming) });
+        const rawStr = stripDirectorTags(stripNonProseBlocks(origRawStr, { streaming: isStreaming }), { streaming: isStreaming });
         if (false) {
             return { isOpening: false, isArchivedOpening: true, openingHtml: '', scene: null, styles: [], choices: [], beats: [] };
         }
@@ -1640,24 +1640,49 @@ body.dl-gal-stage-active #chat {
   gap: 8px;
 }
 #${ROOT_ID} .dl-gal-choices.is-visible { display: flex; }
-#${ROOT_ID} .dl-gal-choice-btn {
-  padding: 8px 15px;
+#${ROOT_ID} .dl-gal-choice-card {
+  display: inline-flex;
+  align-items: stretch;
   border-radius: 999px;
   border: 1px solid var(--gal-glass-border);
   background: var(--gal-glass-bg-strong);
   backdrop-filter: blur(14px) saturate(135%);
   -webkit-backdrop-filter: blur(14px) saturate(135%);
+  box-shadow: inset 0 1px 0 var(--gal-glass-highlight), 0 6px 18px rgba(0, 0, 0, 0.18);
+  overflow: hidden;
+  transition: transform 0.14s ease, background 0.14s ease, border-color 0.14s ease;
+}
+#${ROOT_ID} .dl-gal-choice-card:hover {
+  transform: translateY(-1px);
+  border-color: var(--gal-accent);
+  background: color-mix(in srgb, var(--gal-accent) 16%, var(--gal-glass-bg-strong));
+}
+#${ROOT_ID} .dl-gal-choice-btn {
+  padding: 8px 13px 8px 15px;
+  border: none;
+  background: transparent;
   color: var(--gal-ink);
   font-size: calc(13.5px * var(--gal-font-scale));
   cursor: pointer;
-  box-shadow: inset 0 1px 0 var(--gal-glass-highlight), 0 6px 18px rgba(0, 0, 0, 0.18);
-  transition: transform 0.14s ease, background 0.14s ease, border-color 0.14s ease;
+  text-align: left;
 }
-#${ROOT_ID} .dl-gal-choice-btn:hover {
-  transform: translateY(-1px);
-  border-color: var(--gal-accent);
-  background: color-mix(in srgb, var(--gal-accent) 18%, var(--gal-glass-bg-strong));
+#${ROOT_ID} .dl-gal-choice-send {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 12px 0 10px;
+  border: none;
+  border-left: 1px solid var(--gal-glass-border);
+  background: transparent;
+  color: var(--gal-accent);
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease;
 }
+#${ROOT_ID} .dl-gal-choice-send:hover {
+  background: color-mix(in srgb, var(--gal-accent) 24%, transparent);
+  color: #fff;
+}
+#${ROOT_ID} .dl-gal-choice-send svg { width: 14px; height: 14px; }
 
 /* 正文样式美化魂环（与状态栏 .dl-ring-totem 100% 同款星盘 SVG，移除常驻无限旋转/阴影动画避免拖慢毛玻璃帧率） */
 #${ROOT_ID} .dl-gal-text .dl-ring-totem {
@@ -3135,7 +3160,7 @@ html[data-gal-theme="dark"] textarea::placeholder {
         return false;
     }
 
-    function syncHostSendTextarea(value) {
+    function syncHostSendTextarea(value, { silent = false } = {}) {
         try {
             const hDoc = getHostDoc();
             const hWin = getHostWin() || root;
@@ -3150,11 +3175,13 @@ html[data-gal-theme="dark"] textarea::placeholder {
             } catch {
                 ta.value = strVal;
             }
-            const Ev = hWin?.Event || root?.Event || Event;
-            ta.dispatchEvent(new Ev('input', { bubbles: true }));
-            ta.dispatchEvent(new Ev('change', { bubbles: true }));
-            if (typeof hWin?.$ === 'function') {
-                try { hWin.$(ta).val(strVal).trigger('input').trigger('change'); } catch {}
+            if (!silent) {
+                const Ev = hWin?.Event || root?.Event || Event;
+                ta.dispatchEvent(new Ev('input', { bubbles: true }));
+                ta.dispatchEvent(new Ev('change', { bubbles: true }));
+                if (typeof hWin?.$ === 'function') {
+                    try { hWin.$(ta).val(strVal).trigger('input').trigger('change'); } catch {}
+                }
             }
             return ta;
         } catch {}
@@ -3166,12 +3193,41 @@ html[data-gal-theme="dark"] textarea::placeholder {
         const clean = raw.trim();
         const hDoc = getHostDoc();
         const hWin = getHostWin() || root;
+        const ctx = (hWin?.SillyTavern || root?.SillyTavern)?.getContext?.();
 
-        // 1) 与酒馆原生输入框 1:1 完全一致：同步写入 #send_textarea 并优先模拟原生回车或点击 #send_but（完整走酒馆斜杠命令、正则、世界书、扩展与空发续写管线）
+        // 0) 留空发送 = 续写模式：酒馆原生点击 #send_but 在空文本框下往往静默无响应，优先走原生 Continue / generate('continue')
+        if (!clean) {
+            try {
+                syncHostSendTextarea('', { silent: false });
+            } catch {}
+            try {
+                const contBtn = hDoc?.getElementById?.('option_continue');
+                if (contBtn && typeof contBtn.click === 'function') {
+                    contBtn.click();
+                    return true;
+                }
+            } catch {}
+            try {
+                if (typeof ctx?.generate === 'function') {
+                    ctx.generate('continue');
+                    return true;
+                }
+            } catch {}
+            try {
+                const btn = hDoc?.getElementById?.('send_but');
+                if (btn && !btn.disabled) {
+                    btn.click();
+                    return true;
+                }
+            } catch {}
+            return false;
+        }
+
+        // 1) 非空消息：与酒馆原生输入框 1:1 对齐，写入 #send_textarea 并点击 #send_but（完整走酒馆斜杠命令、正则、世界书与扩展管线）
         try {
-            const ta = syncHostSendTextarea(clean);
+            const ta = syncHostSendTextarea(clean, { silent: false });
             const btn = hDoc?.getElementById?.('send_but');
-            if (ta && btn) {
+            if (ta && btn && !btn.disabled) {
                 btn.click();
                 return true;
             }
@@ -3182,11 +3238,15 @@ html[data-gal-theme="dark"] textarea::placeholder {
             }
         } catch {}
 
-        // 2) 原生 SillyTavern.getContext().generate 兜底（零酒馆助手依赖）
+        // 2) 斜杠命令与原生 generate 兜底
         try {
-            const ctx = (hWin?.SillyTavern || root?.SillyTavern)?.getContext?.();
-            if (!clean && typeof ctx?.generate === 'function') {
-                ctx.generate('normal');
+            const slashFn = hWin?.TavernHelper?.triggerSlash
+                || root?.TavernHelper?.triggerSlash
+                || hWin?.triggerSlash
+                || root?.triggerSlash;
+            if (typeof slashFn === 'function') {
+                const escaped = clean.replace(/\|/g, '\\|').replace(/\n/g, '\\n');
+                Promise.resolve(slashFn(`/send ${escaped}|/trigger`)).catch(() => {});
                 return true;
             }
         } catch {}
@@ -3284,7 +3344,7 @@ html[data-gal-theme="dark"] textarea::placeholder {
                   </div>
                 </div>
                 <form class="dl-gal-inputbar" data-gal-form>
-                  <textarea rows="1" data-gal-input placeholder="输入你的行动或台词（回车发送，Shift+回车换行，留空回车续写）…" autocomplete="off"></textarea>
+                  <textarea rows="1" data-gal-input data-douluo-chat-input="true" placeholder="输入你的行动或台词（回车发送，Shift+回车换行，留空回车续写）…" autocomplete="off"></textarea>
                   <button type="button" class="dl-gal-reroll-btn" data-gal-reroll title="重新生成本轮回复 (重Roll)" aria-label="重新生成">${ICONS.reroll}</button>
                   <button type="submit" class="dl-gal-send-btn" data-gal-send title="发送" aria-label="发送">${ICONS.send}</button>
                 </form>
@@ -3839,7 +3899,10 @@ html[data-gal-theme="dark"] textarea::placeholder {
             const atEnd = beats.length === 0 || (beatIndex >= beats.length - 1 && typingDone);
             if (atEnd && choices.length > 0 && !isOpeningOpen) {
                 choicesEl.innerHTML = choices.map((c, i) => (
-                    `<button type="button" class="dl-gal-choice-btn" data-gal-choice-idx="${i}">${escapeHtml(c.text)}</button>`
+                    `<div class="dl-gal-choice-card">`
+                    + `<button type="button" class="dl-gal-choice-btn" data-gal-choice-fill="${i}" title="插入到输入框编辑">${escapeHtml(c.text)}</button>`
+                    + `<button type="button" class="dl-gal-choice-send" data-gal-choice-send="${i}" title="直接发送此行动" aria-label="直接发送">${ICONS.send}</button>`
+                    + `</div>`
                 )).join('');
                 choicesEl.classList.add('is-visible');
             } else {
@@ -6142,20 +6205,85 @@ html[data-gal-theme="dark"] textarea::placeholder {
                 return;
             }
         });
+        let isSyncingInput = false;
+        let lastSubmitTs = 0;
+        let genStartWatchdog = null;
+        let pointerDownInUi = false;
+
+        function clearGenStartWatchdog() {
+            if (genStartWatchdog) {
+                clearTimeout(genStartWatchdog);
+                genStartWatchdog = null;
+            }
+        }
+
+        function fillInput(text, { append = false, focus = true } = {}) {
+            if (!inputEl) return false;
+            const nextStr = String(text ?? '');
+            isSyncingInput = true;
+            try {
+                const cur = String(inputEl.value || '');
+                inputEl.value = append && cur ? `${cur}${cur.endsWith(' ') || cur.endsWith('\n') ? '' : ' '}${nextStr}` : nextStr;
+                autoResizeInput();
+                syncHostSendTextarea(inputEl.value, { silent: true });
+                if (focus) {
+                    inputEl.focus?.();
+                    const len = inputEl.value.length;
+                    inputEl.setSelectionRange?.(len, len);
+                }
+            } finally {
+                isSyncingInput = false;
+            }
+            return true;
+        }
+        try {
+            root.DouluoGalFillInput = fillInput;
+            const hw = getHostWin();
+            if (hw) hw.DouluoGalFillInput = fillInput;
+        } catch {}
+
         choicesEl.addEventListener('click', (e) => {
-            const btn = e.target.closest?.('[data-gal-choice-idx]');
-            if (!btn) return;
-            const item = choices[Number(btn.dataset.galChoiceIdx)];
+            e.stopPropagation();
+            const fillBtn = e.target.closest?.('[data-gal-choice-fill]');
+            if (fillBtn) {
+                const item = choices[Number(fillBtn.dataset.galChoiceFill)];
+                if (item && item.text) {
+                    fillInput(item.text, { append: false, focus: true });
+                }
+                return;
+            }
+            const sendChoiceBtn = e.target.closest?.('[data-gal-choice-send], [data-gal-choice-idx]');
+            if (!sendChoiceBtn) return;
+            const rawIdx = sendChoiceBtn.dataset.galChoiceSend ?? sendChoiceBtn.dataset.galChoiceIdx;
+            const item = choices[Number(rawIdx)];
             if (!item || !item.text) return;
             openingDismissedByUser = true;
             hasPlayedStoryTurn = true;
             if (isOpeningOpen) closeOpening(true);
             setGenerating(true, 'AI 正在演绎本幕剧情…');
             notifyStageGenStart('choice');
-            if (typeof options.onSend === 'function') options.onSend(item.text);
-            else sendUserMessage(item.text);
+            isSyncingInput = true;
+            let sent = false;
+            try {
+                if (typeof options.onSend === 'function') {
+                    options.onSend(item.text);
+                    sent = true;
+                } else {
+                    sent = Boolean(sendUserMessage(item.text));
+                }
+            } finally {
+                isSyncingInput = false;
+            }
+            if (!sent) setGenerating(false);
+        });
+        stageEl.addEventListener('pointerdown', (e) => {
+            pointerDownInUi = Boolean(e.target.closest?.('.dl-gal-topbar, .dl-gal-inputbar, .dl-gal-choices, .dl-gal-drawer, .dl-gal-opening-layer, .dl-gal-tip-pop, button, a, input, textarea, select, label, [data-tip]'));
         });
         stageEl.addEventListener('click', (e) => {
+            if (pointerDownInUi) {
+                pointerDownInUi = false;
+                return;
+            }
             if (isOpeningOpen || activeDrawer) return;
             if (e.target.closest?.('.dl-gal-topbar, .dl-gal-inputbar, .dl-gal-choices, .dl-gal-drawer, .dl-gal-opening-layer, .dl-gal-tip-pop, button, a, input, textarea, select, label, [data-tip]')) return;
             try {
@@ -6210,7 +6338,8 @@ html[data-gal-theme="dark"] textarea::placeholder {
         });
 
         if (rerollBtn) {
-            rerollBtn.addEventListener('click', () => {
+            rerollBtn.addEventListener('click', (e) => {
+                e.stopPropagation();
                 rerollSillyTavernMessage();
             });
         }
@@ -6225,15 +6354,43 @@ html[data-gal-theme="dark"] textarea::placeholder {
             } catch {}
         }
 
+        function isHostGeneratingNow() {
+            try {
+                const hw = getHostWin() || root;
+                if (hw?.is_send_press === true) return true;
+                const stopEl = getHostDoc()?.getElementById?.('mes_stop');
+                if (stopEl && stopEl.style?.display !== 'none') {
+                    const cs = hw?.getComputedStyle?.(stopEl);
+                    if (!cs || (cs.display !== 'none' && cs.visibility !== 'hidden')) return true;
+                }
+            } catch {}
+            return false;
+        }
+
         function submitGalInput() {
+            const now = Date.now();
+            if (now - lastSubmitTs < 220) return;
+            lastSubmitTs = now;
+
             if (isGenerating) {
-                stopSillyTavernGeneration();
-                return;
+                // 若宿主实际早已停止生成但事件漏触发，先恢复状态再按本次输入正常发送，绝不卡死按钮
+                if (!isHostGeneratingNow()) {
+                    setGenerating(false);
+                } else {
+                    clearGenStartWatchdog();
+                    stopSillyTavernGeneration();
+                    return;
+                }
             }
             const rawVal = String(inputEl?.value ?? '');
             const val = rawVal.trim();
-            inputEl.value = '';
-            autoResizeInput();
+            isSyncingInput = true;
+            try {
+                inputEl.value = '';
+                autoResizeInput();
+            } finally {
+                isSyncingInput = false;
+            }
             openingDismissedByUser = true;
             hasPlayedStoryTurn = true;
             if (isOpeningOpen) closeOpening(true);
@@ -6249,59 +6406,120 @@ html[data-gal-theme="dark"] textarea::placeholder {
             }
             setGenerating(true, val ? 'AI 正在演绎本幕剧情…' : 'AI 正在续写本幕剧情…');
             notifyStageGenStart('send');
-            if (typeof options.onSend === 'function') options.onSend(val);
-            else sendUserMessage(val);
+
+            // 关键：在 syncHostSendTextarea + btn.click() 期间锁住双向同步，彻底杜绝已发送文本被反弹回 Gal 输入框！
+            isSyncingInput = true;
+            let dispatched = false;
+            try {
+                if (typeof options.onSend === 'function') {
+                    options.onSend(val);
+                    dispatched = true;
+                } else {
+                    dispatched = Boolean(sendUserMessage(val));
+                }
+                inputEl.value = '';
+                autoResizeInput();
+            } finally {
+                isSyncingInput = false;
+            }
+
+            if (!dispatched) {
+                setGenerating(false);
+                return;
+            }
+            clearGenStartWatchdog();
+            genStartWatchdog = setTimeout(() => {
+                genStartWatchdog = null;
+                if (isGenerating && !isHostGeneratingNow()) {
+                    setGenerating(false);
+                }
+            }, 3500);
         }
 
         if (inputEl) {
-            // 初始化时若酒馆原生输入框已有草稿，同步过来；Gal 输入时也实时同步给酒馆 #send_textarea
+            // 初始化时若酒馆原生输入框已有草稿，同步过来；Gal 输入时仅静默镜像值，避免高频触发酒馆 autocomplete/jQuery 抢焦点
             try {
                 const hostTa = getHostDoc()?.getElementById?.('send_textarea');
                 if (hostTa && hostTa.value && !inputEl.value) {
+                    isSyncingInput = true;
                     inputEl.value = hostTa.value;
                     autoResizeInput();
+                    isSyncingInput = false;
                 }
-            } catch {}
-            inputEl.addEventListener('input', () => {
+            } catch {
+                isSyncingInput = false;
+            }
+            inputEl.addEventListener('input', (ev) => {
                 autoResizeInput();
+                if (isSyncingInput || ev?.isComposing) return;
+                isSyncingInput = true;
                 try {
                     const hostTa = getHostDoc()?.getElementById?.('send_textarea');
                     if (hostTa && hostTa.value !== inputEl.value) {
-                        syncHostSendTextarea(inputEl.value);
+                        syncHostSendTextarea(inputEl.value, { silent: true });
                     }
                 } catch {}
+                finally {
+                    isSyncingInput = false;
+                }
             });
             try {
                 const hostTa = getHostDoc()?.getElementById?.('send_textarea');
                 if (hostTa && !hostTa.__dlGalInputBound) {
                     hostTa.__dlGalInputBound = true;
                     hostTa.addEventListener('input', () => {
+                        if (isSyncingInput) return;
                         if (inputEl && inputEl.value !== hostTa.value) {
-                            inputEl.value = hostTa.value;
-                            autoResizeInput();
+                            isSyncingInput = true;
+                            try {
+                                inputEl.value = hostTa.value;
+                                autoResizeInput();
+                            } finally {
+                                isSyncingInput = false;
+                            }
                         }
                     });
                 }
             } catch {}
+            // 彻底阻断输入框内的所有键盘事件冒泡至 SillyTavern 全局快捷键（防止方向键/空格/数字键误触发换页、编辑或快捷回复）
             inputEl.addEventListener('keydown', (ke) => {
+                if (ke.key === 'Escape') {
+                    ke.stopPropagation();
+                    inputEl.blur();
+                    return;
+                }
+                ke.stopPropagation();
                 if (ke.isComposing || ke.keyCode === 229) return;
                 if (ke.key === 'Enter' && !ke.shiftKey) {
                     ke.preventDefault();
-                    ke.stopPropagation();
                     submitGalInput();
                 }
             });
+            inputEl.addEventListener('keyup', (ke) => { ke.stopPropagation(); });
+            inputEl.addEventListener('keypress', (ke) => { ke.stopPropagation(); });
+            inputEl.addEventListener('click', (ce) => { ce.stopPropagation(); });
         }
 
         formEl.addEventListener('submit', (e) => {
             e.preventDefault();
+            e.stopPropagation();
             submitGalInput();
         });
 
         let ctrlHoldSkip = false;
+        const isEditableTarget = (target) => {
+            if (!target || typeof target !== 'object') return false;
+            const tag = String(target.tagName || '').toUpperCase();
+            if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+            if (target.isContentEditable) return true;
+            try {
+                if (target.closest?.('.dl-gal-inputbar, .dl-gal-drawer, #douluo-floating-hud-root, [contenteditable="true"]')) return true;
+            } catch {}
+            return false;
+        };
         const onKeyDown = (e) => {
             if (!isOpen) return;
-            if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA')) return;
+            if (isEditableTarget(e.target) || isEditableTarget(getHostDoc()?.activeElement)) return;
             if (e.key === 'Control' && !isOpeningOpen && !ctrlHoldSkip) {
                 ctrlHoldSkip = true;
                 if (!skipMode) startSkip();
@@ -6502,6 +6720,7 @@ html[data-gal-theme="dark"] textarea::placeholder {
             openOpening,
             closeOpening,
             openUserSpriteDrawer,
+            fillInput,
             isOpeningOpen: () => isOpeningOpen,
             markUserTurnDispatched: () => {
                 openingDismissedByUser = true;

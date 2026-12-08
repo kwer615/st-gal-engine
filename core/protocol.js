@@ -51,6 +51,71 @@ const STYLE_MAP = {
     '自动': 'auto', 'auto': 'auto',
 };
 
+const KNOWN_MOODS = new Set([
+    '平静', '微笑', '开心', '害羞', '生气', '委屈', '惊讶', '认真', '战斗', '得意', '深情',
+    '冷漠', '严肃', '温柔', '羞涩', '脸红', '脸红害羞', '愤怒', '震惊', '悲伤', '难过', '苦笑', '冷笑', '思索', '警惕',
+]);
+
+const MOOD_SYNONYM_MAP = {
+    '冷漠': '平静',
+    '思索': '认真',
+    '严肃': '认真',
+    '警惕': '认真',
+    '温柔': '深情',
+    '羞涩': '害羞',
+    '脸红': '害羞',
+    '脸红害羞': '害羞',
+    '愤怒': '生气',
+    '冷笑': '得意',
+    '震惊': '惊讶',
+    '悲伤': '委屈',
+    '难过': '委屈',
+    '苦笑': '委屈',
+};
+
+const KNOWN_OUTFITS = new Set([
+    '常服', '校服', '礼服', '古风', '军装', '战斗', '神装', '正装', '暗黑',
+]);
+
+// Chain-of-thought & system/meta tags that must never enter Gal narrative prose or trigger director tags
+const COT_TAG_NAMES = 'Thought|thought|think|thinking|cot|reasoning|scratchpad|analysis|kcat|kcat_think|kcat_thought|think_nya|report_nya|思考|思维链|推演';
+const META_TAG_NAMES = 'douluo_state|douluo_choices|parallel_world|UpdateVariable|Memory_Update|memory_update|math|dl_start|realiez|wf|status_bar|status|memory|summary';
+
+const CLOSED_COT_RX = new RegExp(`<(${COT_TAG_NAMES})\\b[^>]*>[\\s\\S]*?<\\/\\1\\s*>`, 'gi');
+const UNCLOSED_COT_RX = new RegExp(`<(${COT_TAG_NAMES})\\b[^>]*>[\\s\\S]*$`, 'gi');
+const ESCAPED_CLOSED_COT_RX = new RegExp(`&lt;(${COT_TAG_NAMES})\\b[^&]*&gt;[\\s\\S]*?&lt;\\/\\1\\s*&gt;`, 'gi');
+const ESCAPED_UNCLOSED_COT_RX = new RegExp(`&lt;(${COT_TAG_NAMES})\\b[^&]*&gt;[\\s\\S]*$`, 'gi');
+const REASONING_DETAILS_RX = /<details\b[^>]*class=["'][^"']*(?:mes_reasoning|reasoning|thought|cot)[^"']*["'][^>]*>[\s\S]*?(?:<\/details\s*>|$)/gi;
+
+const CLOSED_OR_UNCLOSED_META_RX = new RegExp(`<(${META_TAG_NAMES})\\b[^>]*>[\\s\\S]*?(?:<\\/\\1\\s*>|$)`, 'gi');
+const ESCAPED_META_RX = new RegExp(`&lt;(${META_TAG_NAMES})\\b[^&]*&gt;[\\s\\S]*?(?:&lt;\\/\\1\\s*&gt;|$)`, 'gi');
+const STRAY_COT_META_TAG_RX = new RegExp(`<\\/?(?:${COT_TAG_NAMES}|${META_TAG_NAMES})\\b[^>]*>|&lt;\\/?(?:${COT_TAG_NAMES}|${META_TAG_NAMES})\\b[^&]*&gt;`, 'gi');
+const TRAILING_PARTIAL_XML_COT_RX = new RegExp(`(?:<|&lt;)\\/?(?:${COT_TAG_NAMES}|${META_TAG_NAMES}|douluo_scene|T|Th|Tho|Thou|Thoug|Though|t|th|thi|thin|c|co|r|re|rea|d|do|dou|doul|doulu|douluo)[^>\\r\\n]*$`, 'i');
+
+/**
+ * Strip all Chain-of-Thought (<Thought>, <think>, <thinking>, etc.) and non-prose meta blocks
+ * (<douluo_state>, <douluo_choices>, <parallel_world>, <UpdateVariable>, <math>), both closed
+ * and unclosed (streaming in-flight), raw or HTML-escaped.
+ */
+export function stripNonProseBlocks(rawText, { streaming = true } = {}) {
+    let s = String(rawText || '');
+    if (!s) return '';
+    s = s
+        .replace(/<<<\|catgodml\|[\s\S]*?>>>/g, '')
+        .replace(REASONING_DETAILS_RX, '')
+        .replace(CLOSED_COT_RX, '')
+        .replace(ESCAPED_CLOSED_COT_RX, '')
+        .replace(UNCLOSED_COT_RX, '')
+        .replace(ESCAPED_UNCLOSED_COT_RX, '')
+        .replace(CLOSED_OR_UNCLOSED_META_RX, '')
+        .replace(ESCAPED_META_RX, '')
+        .replace(STRAY_COT_META_TAG_RX, '');
+    if (streaming) {
+        s = s.replace(TRAILING_PARTIAL_XML_COT_RX, '');
+    }
+    return s;
+}
+
 // Matches both [...] and 【...】 director directives.
 const DIRECTOR_TAG_RX = /[\[【]\s*(背景|场景|BG|登场|立绘|出场|CHAR|表情|神情|EXPR|换装|服装|穿搭|OUTFIT|退场|离场|HIDE|清场|CLEAR|特写|聚焦|FOCUS|镜效|特效|FX|纪元|时代|ERA)(?:\s*[:：]\s*([^\]】\r\n]*))?\s*[\]】]/gi;
 
@@ -60,7 +125,7 @@ const TRAILING_PARTIAL_TAG_RX = /[\[【]\s*(?:(?:背景|场景|BG|登场|立绘|
 
 function normalizeKey(k) {
     const key = String(k || '').trim().toLowerCase();
-    if (['位', '位置', '站位', 'slot', 'pos'].includes(key)) return 'slot';
+    if (['位', '位置', '站位', '槽位', 'slot', 'pos'].includes(key)) return 'slot';
     if (['情', '表情', '神情', '情绪', 'mood', 'expr'].includes(key)) return 'mood';
     if (['装', '服装', '换装', '衣服', '服饰', '穿搭', 'outfit'].includes(key)) return 'outfit';
     if (['阶', '阶段', '时期', '年龄', '成长', 'stage', 'period'].includes(key)) return 'stage';
@@ -81,11 +146,71 @@ function parseBool(v) {
     return undefined;
 }
 
-function parseParams(rawBody) {
+function classifyPositionalToken(seg, cmdType, posIndex, params) {
+    const clean = String(seg || '').trim();
+    if (!clean) return;
+    const slotHit = SLOT_MAP[clean.toLowerCase()] || SLOT_MAP[clean];
+    if (slotHit && !params.slot) {
+        params.slot = slotHit;
+        return;
+    }
+    if (/^(半身|七分身|全身)$/.test(clean) && !params.framing) {
+        params.framing = clean;
+        return;
+    }
+    if (/^(幼年|少年|青年|成年|巅峰)(?:期)?$/.test(clean) && !params.stage) {
+        params.stage = clean.replace(/期$/, '');
+        return;
+    }
+    if (/^(清晨|日间|白天|正午|黄昏|傍晚|夜晚|深夜|雨雪|雨天|雪天|微光|特殊)$/.test(clean) && !params.time) {
+        params.time = clean === '白天' || clean === '正午'
+            ? '日间'
+            : clean === '傍晚'
+                ? '黄昏'
+                : clean === '深夜'
+                    ? '夜晚'
+                    : clean === '雨天' || clean === '雪天'
+                        ? '雨雪'
+                        : clean === '微光'
+                            ? '特殊'
+                            : clean;
+        return;
+    }
+    if (/^(D1|D2|D3|D4|common|ai)$/i.test(clean) && !params.era) {
+        params.era = clean.toUpperCase() === 'COMMON' ? 'common' : clean.toUpperCase();
+        return;
+    }
+    if (KNOWN_MOODS.has(clean) && !params.mood) {
+        params.mood = MOOD_SYNONYM_MAP[clean] || clean;
+        return;
+    }
+    if ((KNOWN_OUTFITS.has(clean) || /(?:校服|常服|礼服|神装|军装|斗铠|正装|长裙|劲装|黑衣|铠甲|战甲|古风|暗黑)/.test(clean)) && !params.outfit) {
+        params.outfit = clean;
+        return;
+    }
+    if (cmdType === 'bg') {
+        if (!params.time) params.time = clean;
+    } else if (cmdType === 'expr') {
+        if (!params.mood) params.mood = MOOD_SYNONYM_MAP[clean] || clean;
+    } else if (cmdType === 'outfit') {
+        if (!params.outfit) params.outfit = clean;
+        else if (!params.stage) params.stage = clean.replace(/期$/, '');
+    } else if (cmdType === 'show') {
+        if (posIndex === 2 && !params.outfit) params.outfit = clean;
+        else if (!params.mood) params.mood = MOOD_SYNONYM_MAP[clean] || clean;
+        else if (!params.outfit) params.outfit = clean;
+        else if (!params.stage) params.stage = clean.replace(/期$/, '');
+    } else if (!params.mood) {
+        params.mood = MOOD_SYNONYM_MAP[clean] || clean;
+    }
+}
+
+function parseParams(rawBody, cmdType = '') {
     const body = String(rawBody || '').trim();
     if (!body) return { primary: '', params: {} };
 
-    const segments = body.split(/[|｜]/).map((s) => s.trim()).filter(Boolean);
+    // Support both pipe (`|` / `｜`) and comma (`,` / `，` / `;` / `；`) delimiters!
+    const segments = body.split(/[|｜,，;；]/).map((s) => s.trim()).filter(Boolean);
     const params = {};
     let primary = '';
 
@@ -97,31 +222,14 @@ function parseParams(rawBody) {
             const rawV = seg.slice(eqIdx + 1).trim();
             const k = normalizeKey(rawK);
             if (k && rawV) {
-                params[k] = rawV;
+                params[k] = k === 'mood' && MOOD_SYNONYM_MAP[rawV] ? MOOD_SYNONYM_MAP[rawV] : rawV;
                 continue;
             }
         }
         if (i === 0 && !primary) {
             primary = seg;
         } else {
-            // Positional shorthand support:
-            // e.g. [登场:小舞|左|害羞|校服]
-            const slotHit = SLOT_MAP[seg.toLowerCase()] || SLOT_MAP[seg];
-            if (slotHit && !params.slot) {
-                params.slot = slotHit;
-            } else if (/^(半身|七分身|全身)$/.test(seg) && !params.framing) {
-                params.framing = seg;
-            } else if (/^(幼年|少年|青年|成年|巅峰)$/.test(seg) && !params.stage) {
-                params.stage = seg;
-            } else if (/^(常服|校服|礼服|古风|军装|战斗|神装|正装|暗黑)$/.test(seg) && !params.outfit) {
-                params.outfit = seg;
-            } else if (/^(清晨|日间|黄昏|夜晚|雨雪|特殊)$/.test(seg) && !params.time) {
-                params.time = seg;
-            } else if (/^(D1|D2|D3|D4|common|ai)$/i.test(seg) && !params.era) {
-                params.era = seg.toUpperCase() === 'COMMON' ? 'common' : seg.toUpperCase();
-            } else if (!params.mood) {
-                params.mood = seg;
-            }
+            classifyPositionalToken(seg, cmdType, i, params);
         }
     }
 
@@ -155,7 +263,7 @@ function parseParams(rawBody) {
  * step-by-step VN clicker can advance beat-by-beat, while batch mode applies all commands cleanly.
  */
 export function parseDirectorMessage(rawText) {
-    const text = String(rawText || '');
+    const text = stripNonProseBlocks(String(rawText || ''), { streaming: true });
     const commands = [];
     const beats = [];
 
@@ -178,7 +286,7 @@ export function parseDirectorMessage(rawText) {
         const headUpper = rawHead.toUpperCase();
         const type = HEAD_TO_TYPE[rawHead] || HEAD_TO_TYPE[headUpper];
         if (type && (TAG_HEADS.has(rawHead) || TAG_HEADS.has(headUpper))) {
-            const { primary, params } = parseParams(m[2] || '');
+            const { primary, params } = parseParams(m[2] || '', type);
             const cmd = buildCommand(type, primary, params, m[0]);
             if (cmd) {
                 commands.push(cmd);

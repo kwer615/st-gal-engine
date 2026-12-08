@@ -37,7 +37,7 @@ const DEFAULT_EXT_SETTINGS = {
 
 function buildDirectorPromptText() {
     return `<gal_director_protocol>
-在每轮正文开头及场景/人物变化处，使用简洁方括号指令控制背景与立绘，前端会自动解析并隐藏指令，正文照常流畅书写：
+在每轮正文开头及场景/人物变化处，使用简洁方括号指令控制背景与立绘（竖线 | 与逗号 , 分隔均支持），前端会自动解析并隐藏指令，正文照常流畅书写：
 
 1. 切换背景（场景未变时不要重复输出）：
    [背景:具体地点|时段=清晨/日间/黄昏/夜晚/雨雪/特殊]
@@ -51,6 +51,8 @@ function buildDirectorPromptText() {
    [换装:角色名|装=礼服|阶=青年]
 5. 退场与清场：[退场:角色名] / [清场]
 6. 镜效（可选）：[镜效:震动]
+
+【重要篇幅铁律】本导演指令仅负责 Gal 舞台镜头调度，严禁因此压缩或省略 <Thought> 深度思考思维链（仍须按预设要求写满 500~800 字完整五步推演）或缩减正文叙事篇幅与文笔细节！导演指令只能出现在正文对应段落前，切勿在 <Thought> 内输出真指令。
 </gal_director_protocol>`;
 }
 
@@ -365,11 +367,14 @@ export async function mountSillyTavernExtension({ baseUrl } = {}) {
         });
     };
 
-    // 8.5) Auto-collapse floor 0 opening frontend once the player has finished opening & started the story
-    const collapseCompletedOpeningInChat = () => {
+    // 8.5) Hide floor-0 opening HTML from BOTH AI prompt context (is_system = true) and chat view
+    // once the player has started the story, so tens of thousands of tokens of opening code are NEVER sent to AI.
+    let lastHiddenOpeningChatKey = '';
+    const hideCompletedOpeningFloor = () => {
         const curCtx = getStContext() || ctx;
         const chatArr = Array.isArray(curCtx?.chat) ? curCtx.chat : [];
-        const hasLaterTurn = chatArr.length >= 2 && chatArr.slice(1).some((m) => m && !m.is_system && String(m.mes || '').trim());
+        if (chatArr.length < 2) return;
+        const hasLaterTurn = chatArr.slice(1).some((m) => m && !m.is_system && String(m.mes || '').trim());
         if (!hasLaterTurn) return;
 
         // Also dismiss opening overlay inside Gal stage if it was still open
@@ -377,27 +382,37 @@ export async function mountSillyTavernExtension({ baseUrl } = {}) {
             stageInst.markUserTurnDispatched?.();
         }
 
-        const firstMesText = document.querySelector('#chat .mes[mesid="0"] .mes_text');
-        if (!firstMesText || firstMesText.querySelector('.dge-opening-collapsed')) return;
-
-        const hasOpeningIframe = Boolean(firstMesText.querySelector('iframe[srcdoc*="douluo-opening-shell-v1"], .douluo-opening-shell, [data-douluo-opening]'));
-        const rawFirstMes = String(chatArr[0]?.mes || '');
-        const isOpeningFloor = hasOpeningIframe
-            || (rawFirstMes.includes('douluo-opening-shell-v1') && !rawFirstMes.includes('douluo-opening-shell-v1:archived'));
+        const firstMsg = chatArr[0];
+        const rawFirstMes = String(firstMsg?.mes || '');
+        const firstMesEl = document.querySelector('#chat .mes[mesid="0"]');
+        const hasOpeningDom = Boolean(firstMesEl?.querySelector?.('iframe[srcdoc*="douluo-opening-shell-v1"], .douluo-opening-shell, [data-douluo-opening]'));
+        const isOpeningFloor = hasOpeningDom || rawFirstMes.includes('douluo-opening-shell-v1');
         if (!isOpeningFloor) return;
 
-        const details = document.createElement('details');
-        details.className = 'dge-opening-collapsed';
-        const summary = document.createElement('summary');
-        summary.textContent = '📜 开局设定已完成（点击展开 / 折叠开局界面）';
-        const bodyWrap = document.createElement('div');
-        bodyWrap.className = 'dge-opening-collapsed-body';
-        while (firstMesText.firstChild) {
-            bodyWrap.appendChild(firstMesText.firstChild);
+        let changed = false;
+        if (firstMsg && !firstMsg.is_system) {
+            firstMsg.is_system = true;
+            changed = true;
         }
-        details.appendChild(summary);
-        details.appendChild(bodyWrap);
-        firstMesText.appendChild(details);
+        if (firstMesEl) {
+            if (firstMesEl.getAttribute('is_system') !== 'true') {
+                firstMesEl.setAttribute('is_system', 'true');
+            }
+            if (firstMesEl.style.display !== 'none') {
+                firstMesEl.style.display = 'none';
+            }
+        }
+        const chatKey = `${curCtx?.chatId || ''}:${rawFirstMes.length}`;
+        if (changed && lastHiddenOpeningChatKey !== chatKey) {
+            lastHiddenOpeningChatKey = chatKey;
+            try {
+                if (typeof curCtx?.saveChat === 'function') {
+                    Promise.resolve(curCtx.saveChat()).catch(() => {});
+                } else if (typeof window.saveChatConditional === 'function') {
+                    Promise.resolve(window.saveChatConditional()).catch(() => {});
+                }
+            } catch {}
+        }
     };
 
     // 9) Sync director state & refresh stage from SillyTavern chat events
@@ -410,6 +425,8 @@ export async function mountSillyTavernExtension({ baseUrl } = {}) {
             directorState.updateSettings({ era });
         }
 
+        hideCompletedOpeningFloor();
+
         const chatArr = Array.isArray(curCtx.chat) ? curCtx.chat : [];
         const normalized = chatArr
             .filter((m) => m && !m.is_system)
@@ -418,9 +435,19 @@ export async function mountSillyTavernExtension({ baseUrl } = {}) {
                 name: m.name || '',
                 text: String(m.mes || ''),
             }));
+
+        const liveText = typeof loadOpts?.liveStreamText === 'string' ? loadOpts.liveStreamText : '';
+        if (liveText) {
+            const lastItem = normalized[normalized.length - 1];
+            if (lastItem && !lastItem.isUser) {
+                if (liveText.length >= lastItem.text.length) lastItem.text = liveText;
+            } else {
+                normalized.push({ isUser: false, name: curCtx?.name2 || '', text: liveText });
+            }
+        }
+
         directorState.replayTranscript(normalized);
         cleanVisibleChatTags(Boolean(loadOpts?.streaming));
-        collapseCompletedOpeningInChat();
 
         if (stageInst?.isOpen?.()) {
             stageInst.refresh(resetIndex, loadOpts);
@@ -439,43 +466,50 @@ export async function mountSillyTavernExtension({ baseUrl } = {}) {
     };
 
     let streamTimer = null;
+    let latestStreamText = '';
     const onMessageSent = () => {
         if (!settings.enabled) return;
         stageInst?.markUserTurnDispatched?.();
+        hideCompletedOpeningFloor();
         requestAnimationFrame(() => {
-            collapseCompletedOpeningInChat();
+            hideCompletedOpeningFloor();
             syncFromChat(false, { streaming: false });
         });
     };
     const onGenStart = () => {
         if (!settings.enabled) return;
         isCurrentlyGenerating = true;
+        latestStreamText = '';
         const curCtx = getStContext() || ctx;
         const chatArr = Array.isArray(curCtx?.chat) ? curCtx.chat : [];
         if (chatArr.length >= 2) {
             stageInst?.markUserTurnDispatched?.();
         }
-        collapseCompletedOpeningInChat();
+        hideCompletedOpeningFloor();
         if (stageInst?.isOpen?.()) {
             stageInst.setGenerating?.(true, 'AI 正在演绎本幕剧情…');
         }
     };
     const onGenEnd = () => {
         isCurrentlyGenerating = false;
+        latestStreamText = '';
         if (streamTimer) { clearTimeout(streamTimer); streamTimer = null; }
         stageInst?.setGenerating?.(false);
         requestAnimationFrame(() => syncFromChat(false, { streaming: false }));
     };
-    const onStreamToken = () => {
+    const onStreamToken = (chunkOrText) => {
         if (!settings.enabled) return;
         isCurrentlyGenerating = true;
+        if (typeof chunkOrText === 'string' && chunkOrText.length) {
+            latestStreamText = chunkOrText;
+        }
         cleanVisibleChatTags(true);
         if (streamTimer) return;
         streamTimer = setTimeout(() => {
             streamTimer = null;
             cleanVisibleChatTags(true);
             if (stageInst?.isOpen?.()) {
-                syncFromChat(false, { streaming: true });
+                syncFromChat(false, { streaming: true, liveStreamText: latestStreamText });
             }
         }, 90);
     };
@@ -484,7 +518,7 @@ export async function mountSillyTavernExtension({ baseUrl } = {}) {
     });
 
     // Lightweight #chat observer: guarantees raw director tags never flash during streaming
-    // and floor-0 opening frontend auto-collapses even if SillyTavern re-renders the DOM.
+    // and floor-0 opening frontend stays hidden even if SillyTavern re-renders the DOM.
     const chatRootEl = document.getElementById('chat');
     if (chatRootEl && typeof MutationObserver === 'function') {
         let obsRaf = 0;
@@ -494,7 +528,7 @@ export async function mountSillyTavernExtension({ baseUrl } = {}) {
                 obsRaf = 0;
                 if (!settings.enabled) return;
                 cleanVisibleChatTags(isCurrentlyGenerating);
-                collapseCompletedOpeningInChat();
+                hideCompletedOpeningFloor();
             });
         });
         chatObs.observe(chatRootEl, { childList: true, subtree: true, characterData: true });
