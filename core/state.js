@@ -49,7 +49,118 @@ export class GalStageState {
         this.lastRawText = '';
         this.lastCleanText = '';
         this.lastCommands = [];
+        this.preTurnState = null;
         this.diagnostics = [];
+    }
+
+    _captureStageCheckpoint() {
+        const cloneActor = (a) => (a ? { ...a } : null);
+        const clonedWardrobe = new Map();
+        for (const [k, v] of this.wardrobe.entries()) {
+            clonedWardrobe.set(k, v ? { ...v } : v);
+        }
+        return {
+            era: this.era,
+            background: this.background ? { ...this.background } : null,
+            slots: {
+                left: cloneActor(this.slots.left),
+                center: cloneActor(this.slots.center),
+                right: cloneActor(this.slots.right),
+            },
+            hiddenProtagonist: cloneActor(this.hiddenProtagonist),
+            wardrobe: clonedWardrobe,
+            activeSpeaker: this.activeSpeaker,
+            focusCharacter: this.focusCharacter,
+            hadActivity: Boolean(
+                this.background
+                || this.slots.left
+                || this.slots.center
+                || this.slots.right
+                || this.hiddenProtagonist
+                || this.lastCommands.length > 0
+            ),
+        };
+    }
+
+    /**
+     * Build a deterministic per-beat stage timeline so every single beat (0..N-1) renders
+     * the exact [背景]/[登场]/[换装]/[表情]/[退场]/[清场]/[镜效] active at THAT beat —
+     * never leaking later-beat characters or backgrounds onto earlier beats!
+     */
+    buildBeatTimeline(beats = [], fallbackEra = '') {
+        if (!Array.isArray(beats) || beats.length === 0) return [];
+
+        const sim = new GalStageState(this.matcher, {
+            ...this.settings,
+            era: fallbackEra || this.era || this.settings.era || 'auto',
+        });
+
+        // Seed from pre-turn checkpoint (previous turns' carry-over background, cast & wardrobe)
+        const base = this.preTurnState;
+        if (base) {
+            sim.era = base.era || sim.era;
+            sim.background = base.background ? { ...base.background } : null;
+            sim.slots = {
+                left: base.slots?.left ? { ...base.slots.left } : null,
+                center: base.slots?.center ? { ...base.slots.center } : null,
+                right: base.slots?.right ? { ...base.slots.right } : null,
+            };
+            sim.hiddenProtagonist = base.hiddenProtagonist ? { ...base.hiddenProtagonist } : null;
+            sim.activeSpeaker = base.activeSpeaker || '';
+            sim.focusCharacter = base.focusCharacter || '';
+            if (base.wardrobe instanceof Map) {
+                for (const [k, v] of base.wardrobe.entries()) {
+                    sim.wardrobe.set(k, v ? { ...v } : v);
+                }
+            }
+        }
+        // Always apply user's live manual wardrobe locks & manual background override on top
+        for (const [k, v] of this.wardrobe.entries()) {
+            if (v?.lockedByUser) {
+                sim.wardrobe.set(k, { ...v });
+                sim._refreshCharacterOnStage(k);
+            }
+        }
+        if (this.background?.lockedByUser) {
+            sim.background = { ...this.background };
+        }
+        // Re-sync protagonist visibility in case toggle changed since pre-turn
+        sim._syncProtagonistVisibility();
+
+        let hasActivity = Boolean(base?.hadActivity);
+        const timeline = new Array(beats.length);
+
+        for (let i = 0; i < beats.length; i++) {
+            const beat = beats[i];
+            const cmds = Array.isArray(beat?.directorCommands) ? beat.directorCommands : [];
+            let beatFx = '';
+            if (cmds.length > 0) {
+                hasActivity = true;
+                for (const cmd of cmds) {
+                    if (!cmd) continue;
+                    if (cmd.type === 'fx') {
+                        beatFx = cmd.effect || '震动';
+                    }
+                    sim._executeCommand(cmd);
+                }
+            }
+            timeline[i] = {
+                era: sim.era,
+                background: sim.background ? { ...sim.background } : null,
+                slots: {
+                    left: sim.slots.left ? { ...sim.slots.left } : null,
+                    center: sim.slots.center ? { ...sim.slots.center } : null,
+                    right: sim.slots.right ? { ...sim.slots.right } : null,
+                },
+                hiddenProtagonist: sim.hiddenProtagonist ? { ...sim.hiddenProtagonist } : null,
+                focusCharacter: sim.focusCharacter,
+                activeSpeaker: sim.activeSpeaker,
+                hasDirectorActivity: hasActivity,
+                fx: beatFx || beat?.fx || '',
+            };
+        }
+
+        return timeline;
     }
 
     updateSettings(patch = {}) {
@@ -150,6 +261,9 @@ export class GalStageState {
         for (let i = 0; i < list.length; i++) {
             const msg = list[i];
             if (!msg || msg.isUser) continue;
+            if (i === lastAssistantIdx) {
+                this.preTurnState = this._captureStageCheckpoint();
+            }
             this.applyMessage(msg.text || '', {
                 isLatest: i === lastAssistantIdx,
                 speakerHint: msg.name || '',
@@ -288,13 +402,34 @@ export class GalStageState {
                         lockedByUser: false,
                     });
                 }
-                this._refreshCharacterOnStage(canon, cmd.mood);
+                const onStage = this._isCharacterTracked(canon);
+                if (onStage) {
+                    this._refreshCharacterOnStage(canon, cmd.mood);
+                } else if (this.matcher.resolveCharacterPool(canon, this.era)) {
+                    this._handleShow({
+                        type: 'show',
+                        character: canon,
+                        outfit: cmd.outfit || prev.outfit || '',
+                        stage: cmd.stage || prev.stage || '',
+                        mood: cmd.mood || '',
+                        artStyle: cmd.artStyle || prev.artStyle || '',
+                    });
+                }
                 break;
             }
 
             case 'expr': {
                 const canon = this._canonicalName(cmd.character);
-                this._refreshCharacterOnStage(canon, cmd.mood);
+                const onStage = this._isCharacterTracked(canon);
+                if (onStage) {
+                    this._refreshCharacterOnStage(canon, cmd.mood);
+                } else if (this.matcher.resolveCharacterPool(canon, this.era)) {
+                    this._handleShow({
+                        type: 'show',
+                        character: canon,
+                        mood: cmd.mood || '',
+                    });
+                }
                 this.activeSpeaker = canon;
                 break;
             }
@@ -424,6 +559,12 @@ export class GalStageState {
             exactFile: w.exactFile || '',
             allowNpcFallback: this.settings.allowNpcFallback,
         });
+    }
+
+    _isCharacterTracked(canon) {
+        if (!canon) return false;
+        if (this.hiddenProtagonist?.character === canon) return true;
+        return ['left', 'center', 'right'].some((s) => this.slots[s]?.character === canon);
     }
 
     _refreshCharacterOnStage(canon, newMood) {

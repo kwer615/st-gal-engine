@@ -801,97 +801,68 @@ export function createGalStageEngine() {
             return '';
         });
         let sceneAnchorSeq = 0;
-        let fxAnchorSeq = 0;
+        let dirAnchorSeq = 0;
+        let hasDirectorBgTags = false;
         const stagedScenes = new Map();
-        const stagedFx = new Map();
-        const dirAnchoredRaw = nonProseStripped.replace(
-            /[\[【]\s*(背景|场景|BG|镜效|特效|FX)(?:\s*[:：]\s*([^\]】\r\n]*))?\s*[\]】]/gi,
-            (full) => {
-                const parsedTag = parseDirectorTag(full);
-                if (!parsedTag) return '';
-                if (parsedTag.type === 'bg') {
-                    sceneAnchorSeq++;
-                    stagedScenes.set(sceneAnchorSeq, {
-                        time: parsedTag.time || '',
-                        location: parsedTag.location || '',
-                        weather: '',
-                        stage: '',
-                        ageHint: '',
-                        era: parsedTag.era || '',
-                        filter: parsedTag.filter || '',
-                        fromDirectorBg: true,
-                    });
-                    return `\n【场景：__DL_SCENE_ANCHOR_${sceneAnchorSeq}__】\n`;
-                }
-                if (parsedTag.type === 'fx') {
-                    fxAnchorSeq++;
-                    stagedFx.set(fxAnchorSeq, parsedTag.effect || '震动');
-                    return `\n【场景：__DL_FX_ANCHOR_${fxAnchorSeq}__】\n`;
-                }
-                return '';
-            }
-        );
+        const stagedDirectorCmds = new Map();
+        // 使用数学方括号 ⟦DLDIR:N⟧ 作为绝对无冲突内部锚点（绝不会被 stripDirectorTags 或气泡解析器误删！）
+        const ALL_DIRECTOR_TAG_RX = /[\[【]\s*(?:背景|场景|BG|登场|立绘|出场|人物|角色|CHAR|表情|神情|EXPR|换装|服装|穿搭|OUTFIT|退场|离场|HIDE|清场|CLEAR|特写|聚焦|FOCUS|镜效|镜头|特效|FX|纪元|时代|ERA)(?:\s*[:：]\s*[^\]】\r\n]*)?\s*[\]】]/gi;
+        const dirAnchoredRaw = nonProseStripped.replace(ALL_DIRECTOR_TAG_RX, (full) => {
+            const parsedTag = parseDirectorTag(full);
+            if (!parsedTag) return '';
+            dirAnchorSeq++;
+            if (parsedTag.type === 'bg') hasDirectorBgTags = true;
+            stagedDirectorCmds.set(dirAnchorSeq, parsedTag);
+            return `\n⟦DLDIR:${dirAnchorSeq}⟧\n`;
+        });
         const rawStr = stripDirectorTags(dirAnchoredRaw, { streaming: isStreaming });
         if (isLiveOpeningMarker(rawStr)) {
             const openingHtml = extractOpeningHtmlFromRaw(rawStr);
             return { isOpening: true, openingHtml, scene: null, styles: [], choices: [], beats: [] };
         }
-        // 将多处中段 <douluo_scene .../> 同步转换为可定位的内部转场锚点，防止 parseMessage 只提取首处或吞掉位置顺序
+        // 将多处 <douluo_scene .../> 同步转换为无冲突锚点 ⟦DLSCENE:N⟧，保留其在正文中的确切位置
         const preprocessedRaw = (isStreaming ? sanitizeStreamingRawText(rawStr) : rawStr).replace(
             /<douluo_scene\b([^>]*?)\/?>/gi,
-            (full, attrs, offset) => {
+            (full, attrs) => {
                 const pick = (k) => {
                     const m = String(attrs || '').match(new RegExp(k + '\\s*=\\s*(?:"([^"]*)"|\'([^\']*)\')', 'i'));
                     return m ? (m[1] || m[2] || '').trim() : '';
                 };
-                const sc = { time: pick('time'), location: pick('location'), weather: pick('weather'), stage: pick('stage'), ageHint: '' };
+                const sc = { time: pick('time'), location: pick('location'), weather: pick('weather'), stage: pick('stage'), ageHint: '', fromDirectorBg: false };
                 const ageM = `${sc.time} ${sc.stage}`.match(AGE_HINT_EXTRACT_RE);
                 if (ageM) sc.ageHint = ageM[1];
-                if (offset < 160 && sceneAnchorSeq === 0) {
-                    sceneAnchorSeq++;
-                    stagedScenes.set(sceneAnchorSeq, sc);
-                    return full;
-                }
                 sceneAnchorSeq++;
                 stagedScenes.set(sceneAnchorSeq, sc);
-                return `\n【场景：__DL_SCENE_ANCHOR_${sceneAnchorSeq}__】\n`;
+                return `\n⟦DLSCENE:${sceneAnchorSeq}⟧\n`;
             }
         );
         const text = preprocessedRaw;
 
-        let scene = stagedScenes.get(1) || null;
-        let currentScene = scene ? Object.assign({}, scene) : null;
+        let scene = null;
+        let currentScene = null;
         let currentSceneId = 0;
         let pendingSceneBreak = false;
         let pendingFx = '';
+        const pendingDirCmds = [];
         const choices = [];
         const beats = [];
         const era = state?.era || 'D1';
         const assets = getAssets();
-
-        const pushBeatWithScene = (beatObj) => {
-            const cleanPlain = String(beatObj?.text || '')
-                .replace(/【场景：__DL_(?:SCENE|FX)_ANCHOR_\d+__】/g, '')
-                .trim();
-            if (!cleanPlain || isCodeOrCssNoise(cleanPlain)) return;
-            const cleanHtml = String(beatObj?.html || '')
-                .replace(/【场景：__DL_(?:SCENE|FX)_ANCHOR_\d+__】/g, '');
-            const snapScene = currentScene ? Object.assign({}, currentScene) : null;
-            const fxForBeat = pendingFx || '';
-            pendingFx = '';
-            beats.push(Object.assign({}, beatObj, {
-                text: cleanPlain,
-                html: cleanHtml || escapeHtml(cleanPlain),
-                scene: snapScene,
-                sceneId: currentSceneId,
-                sceneBreak: pendingSceneBreak,
-                fx: fxForBeat,
-            }));
-            pendingSceneBreak = false;
-        };
+        const ANCHOR_SPLIT_RX = /(⟦DL(?:DIR|SCENE):\d+⟧)/g;
+        const ANCHOR_STRIP_RX = /⟦DL(?:DIR|SCENE):\d+⟧/g;
 
         const applySceneTransition = (nextSc, hardBreak = true) => {
             if (!nextSc) return;
+            // 若本楼已有明确 [背景:...] 导演标签且当前已处于导演背景，不允许粗略汇总型 <douluo_scene> 覆盖明确导演背景
+            if (hasDirectorBgTags && !nextSc.fromDirectorBg && currentScene?.fromDirectorBg) {
+                currentScene = {
+                    ...currentScene,
+                    weather: currentScene.weather || nextSc.weather || '',
+                    stage: currentScene.stage || nextSc.stage || '',
+                    ageHint: currentScene.ageHint || nextSc.ageHint || '',
+                };
+                return;
+            }
             const prevLoc = currentScene?.location || '';
             const prevTime = currentScene?.time || '';
             const prevAge = currentScene?.ageHint || '';
@@ -901,11 +872,87 @@ export function createGalStageEngine() {
                 weather: nextSc.weather || currentScene?.weather || '',
                 stage: nextSc.stage || currentScene?.stage || '',
                 ageHint: nextSc.ageHint || currentScene?.ageHint || '',
+                era: nextSc.era || currentScene?.era || '',
+                filter: nextSc.filter || '',
+                fromDirectorBg: Boolean(nextSc.fromDirectorBg || currentScene?.fromDirectorBg),
             };
-            if (!scene) scene = Object.assign({}, currentScene);
+            if (!scene || (nextSc.fromDirectorBg && beats.length === 0)) {
+                scene = Object.assign({}, currentScene);
+            }
             if (hardBreak && (beats.length > 0) && (currentScene.location !== prevLoc || currentScene.ageHint !== prevAge || currentScene.time !== prevTime)) {
                 currentSceneId++;
                 pendingSceneBreak = true;
+            }
+        };
+
+        const consumeAnchorToken = (tok) => {
+            const trimmed = String(tok || '').trim();
+            const mDir = trimmed.match(/^⟦DLDIR:(\d+)⟧$/);
+            if (mDir) {
+                const cmd = stagedDirectorCmds.get(Number(mDir[1]));
+                if (cmd) {
+                    pendingDirCmds.push(cmd);
+                    if (cmd.type === 'bg') {
+                        applySceneTransition({
+                            time: cmd.time || '',
+                            location: cmd.location || '',
+                            weather: '',
+                            stage: '',
+                            ageHint: '',
+                            era: cmd.era || '',
+                            filter: cmd.filter || '',
+                            fromDirectorBg: true,
+                        }, true);
+                    } else if (cmd.type === 'fx') {
+                        pendingFx = cmd.effect || '震动';
+                    }
+                }
+                return true;
+            }
+            const mSc = trimmed.match(/^⟦DLSCENE:(\d+)⟧$/);
+            if (mSc) {
+                const sc = stagedScenes.get(Number(mSc[1]));
+                if (sc) applySceneTransition(sc, true);
+                return true;
+            }
+            return false;
+        };
+
+        const pushBeatWithScene = (beatObj) => {
+            const cleanPlain = String(beatObj?.text || '')
+                .replace(ANCHOR_STRIP_RX, '')
+                .trim();
+            if (!cleanPlain || isCodeOrCssNoise(cleanPlain)) return;
+            const cleanHtml = String(beatObj?.html || '')
+                .replace(ANCHOR_STRIP_RX, '');
+            const snapScene = currentScene ? Object.assign({}, currentScene) : null;
+            const fxForBeat = pendingFx || '';
+            const dirCmdsForBeat = pendingDirCmds.length > 0 ? pendingDirCmds.slice() : [];
+            pendingFx = '';
+            pendingDirCmds.length = 0;
+            beats.push(Object.assign({}, beatObj, {
+                text: cleanPlain,
+                html: cleanHtml || escapeHtml(cleanPlain),
+                scene: snapScene,
+                sceneId: currentSceneId,
+                sceneBreak: pendingSceneBreak,
+                fx: fxForBeat,
+                directorCommands: dirCmdsForBeat,
+            }));
+            pendingSceneBreak = false;
+        };
+
+        const flushTrailingDirectorCommands = () => {
+            if ((pendingDirCmds.length > 0 || pendingFx) && beats.length > 0) {
+                const lastB = beats[beats.length - 1];
+                if (pendingDirCmds.length > 0) {
+                    lastB.directorCommands = (lastB.directorCommands || []).concat(pendingDirCmds);
+                    pendingDirCmds.length = 0;
+                }
+                if (pendingFx && !lastB.fx) {
+                    lastB.fx = pendingFx;
+                    pendingFx = '';
+                }
             }
         };
 
@@ -962,24 +1009,17 @@ export function createGalStageEngine() {
                     continue;
                 }
                 if (part.type === 'scene_header') {
-                    const fxAnchorM = String(part.location || '').match(/^__DL_FX_ANCHOR_(\d+)__$/);
-                    if (fxAnchorM && stagedFx.has(Number(fxAnchorM[1]))) {
-                        pendingFx = stagedFx.get(Number(fxAnchorM[1]));
-                        continue;
-                    }
-                    const anchorM = String(part.location || '').match(/^__DL_SCENE_ANCHOR_(\d+)__$/);
-                    if (anchorM && stagedScenes.has(Number(anchorM[1]))) {
-                        applySceneTransition(stagedScenes.get(Number(anchorM[1])), true);
-                    } else {
-                        const ageM = `${part.time || ''} ${part.stage || ''}`.match(AGE_HINT_EXTRACT_RE);
-                        applySceneTransition({
-                            time: part.time || '',
-                            location: part.location || '',
-                            weather: part.weather || '',
-                            stage: part.stage || '',
-                            ageHint: ageM ? ageM[1] : '',
-                        }, true);
-                    }
+                    const locStr = String(part.location || '').trim();
+                    if (consumeAnchorToken(locStr)) continue;
+                    const ageM = `${part.time || ''} ${part.stage || ''}`.match(AGE_HINT_EXTRACT_RE);
+                    applySceneTransition({
+                        time: part.time || '',
+                        location: part.location || '',
+                        weather: part.weather || '',
+                        stage: part.stage || '',
+                        ageHint: ageM ? ageM[1] : '',
+                        fromDirectorBg: false,
+                    }, true);
                     continue;
                 }
                 if (part.type === 'choices' && Array.isArray(part.items)) {
@@ -1070,84 +1110,80 @@ export function createGalStageEngine() {
                 if (part.type === 'narration') {
                     const rawContent = String(part.text || '').trim();
                     if (!rawContent) continue;
-                    // 检测中段 <douluo_scene> 锚点或 【时间：...｜地点：...】 场景横幅
-                    const anchorLineM = rawContent.match(/^【场景：__DL_SCENE_ANCHOR_(\d+)__】$/);
-                    if (anchorLineM && stagedScenes.has(Number(anchorLineM[1]))) {
-                        applySceneTransition(stagedScenes.get(Number(anchorLineM[1])), true);
-                        continue;
-                    }
-                    const bracketSc = parseBracketSceneLine(stripHtmlToPlain(rawContent) || rawContent, currentScene);
-                    if (bracketSc) {
-                        applySceneTransition(bracketSc, true);
-                        continue;
-                    }
-                    // 兼容模型偶发输出【角色名】“对白”/【角色名】：「对白」而未写花括号的情况，确保说话人与立绘照常精准触发！
-                    const quoteTalkM = /^[【\[［]([^】\]］\n]{1,24})[】\]］]\s*[:：]?\s*(?:[“「『"]([\s\S]+?)[”」』"]|[:：]\s*([\s\S]+))$/.exec(rawContent);
-                    if (quoteTalkM && !/^(?:时间|日期|地点|场景|天气|状态|系统|提示|旁白|行动选项|可选行动)$/.test(quoteTalkM[1].trim())) {
-                        const rawSp = quoteTalkM[1].trim();
-                        const spokenRaw = (quoteTalkM[2] || quoteTalkM[3] || '').trim();
-                        if (spokenRaw) {
-                            const spObj = (typeof bubbles.resolveSpeaker === 'function')
-                                ? bubbles.resolveSpeaker(rawSp, state || {})
-                                : { name: rawSp, isUser: false };
-                            const isUserBeat = Boolean(spObj?.isUser || PLACEHOLDER_SPEAKER_NAMES.has(rawSp));
-                            const rawSpName = String(spObj?.name || rawSp).trim();
-                            const spName = isUserBeat ? sanitizeUserSpeakerName(rawSpName, rawSp, state) : rawSpName;
-                            const html = renderBeatSafeHtml({ type: 'talk', text: spokenRaw }, state);
-                            const plain = stripHtmlToPlain(html) || spokenRaw;
+                    // 按 ⟦DLDIR:N⟧ / ⟦DLSCENE:N⟧ 锚点切分旁白，保证导演指令精准落在其后的那一拍，绝不提前也不丢失！
+                    const segments = rawContent.split(ANCHOR_SPLIT_RX);
+                    for (const rawSeg of segments) {
+                        const seg = String(rawSeg || '').trim();
+                        if (!seg) continue;
+                        if (consumeAnchorToken(seg)) continue;
+                        const bracketSc = parseBracketSceneLine(stripHtmlToPlain(seg) || seg, currentScene);
+                        if (bracketSc) {
+                            applySceneTransition(bracketSc, true);
+                            continue;
+                        }
+                        // 兼容模型偶发输出【角色名】“对白”/【角色名】：「对白」而未写花括号的情况，确保说话人与立绘照常精准触发！
+                        const quoteTalkM = /^[【\[［]([^】\]］\n]{1,24})[】\]］]\s*[:：]?\s*(?:[“「『"]([\s\S]+?)[”」』"]|[:：]\s*([\s\S]+))$/.exec(seg);
+                        if (quoteTalkM && !/^(?:时间|日期|地点|场景|天气|状态|系统|提示|旁白|行动选项|可选行动)$/.test(quoteTalkM[1].trim())) {
+                            const rawSp = quoteTalkM[1].trim();
+                            const spokenRaw = (quoteTalkM[2] || quoteTalkM[3] || '').trim();
+                            if (spokenRaw) {
+                                const spObj = (typeof bubbles.resolveSpeaker === 'function')
+                                    ? bubbles.resolveSpeaker(rawSp, state || {})
+                                    : { name: rawSp, isUser: false };
+                                const isUserBeat = Boolean(spObj?.isUser || PLACEHOLDER_SPEAKER_NAMES.has(rawSp));
+                                const rawSpName = String(spObj?.name || rawSp).trim();
+                                const spName = isUserBeat ? sanitizeUserSpeakerName(rawSpName, rawSp, state) : rawSpName;
+                                const html = renderBeatSafeHtml({ type: 'talk', text: spokenRaw }, state);
+                                const plain = stripHtmlToPlain(html) || spokenRaw;
+                                pushBeatWithScene({
+                                    kind: 'talk',
+                                    speaker: spName,
+                                    isUser: isUserBeat,
+                                    speakerMeta: spObj ? { ...spObj, name: spName, displayName: spName, isUser: isUserBeat } : { name: spName, isUser: isUserBeat },
+                                    text: plain,
+                                    html,
+                                });
+                                continue;
+                            }
+                        }
+                        const narChunks = splitGalNarrationChunks(seg, 88);
+                        for (const chunkRaw of narChunks) {
+                            if (consumeAnchorToken(chunkRaw)) continue;
+                            const html = renderBeatSafeHtml({ type: 'narration', text: chunkRaw }, state);
+                            const plain = stripHtmlToPlain(html) || chunkRaw;
+                            if (!plain) continue;
+                            const subBracketSc = parseBracketSceneLine(plain, currentScene);
+                            if (subBracketSc) {
+                                applySceneTransition(subBracketSc, true);
+                                continue;
+                            }
+                            // 当本楼包含显式 [背景:...] 导演指令时，禁用旁白正则猜地名，杜绝误把描写句子当转场！
+                            if (!hasDirectorBgTags) {
+                                const shifted = detectNarrativeSceneShift(plain, currentScene);
+                                if (shifted) {
+                                    applySceneTransition(shifted.scene, shifted.hardTransition);
+                                }
+                            }
+                            const inlineTalk = tryResolveInlineNarrativeSpeech(chunkRaw, bubbles);
+                            if (inlineTalk) {
+                                pushBeatWithScene(inlineTalk);
+                                continue;
+                            }
                             pushBeatWithScene({
-                                kind: 'talk',
-                                speaker: spName,
-                                isUser: isUserBeat,
-                                speakerMeta: spObj ? { ...spObj, name: spName, displayName: spName, isUser: isUserBeat } : { name: spName, isUser: isUserBeat },
+                                kind: 'narration',
+                                speaker: '',
+                                isUser: false,
                                 text: plain,
                                 html,
                             });
-                            continue;
                         }
-                    }
-                    const narChunks = splitGalNarrationChunks(rawContent, 88);
-                    for (const chunkRaw of narChunks) {
-                        const fxSubM = String(chunkRaw || '').trim().match(/^【场景：__DL_FX_ANCHOR_(\d+)__】$/);
-                        if (fxSubM && stagedFx.has(Number(fxSubM[1]))) {
-                            pendingFx = stagedFx.get(Number(fxSubM[1]));
-                            continue;
-                        }
-                        const anchorSubM = String(chunkRaw || '').trim().match(/^【场景：__DL_SCENE_ANCHOR_(\d+)__】$/);
-                        if (anchorSubM && stagedScenes.has(Number(anchorSubM[1]))) {
-                            applySceneTransition(stagedScenes.get(Number(anchorSubM[1])), true);
-                            continue;
-                        }
-                        const html = renderBeatSafeHtml({ type: 'narration', text: chunkRaw }, state);
-                        const plain = stripHtmlToPlain(html) || chunkRaw;
-                        if (!plain) continue;
-                        const subBracketSc = parseBracketSceneLine(plain, currentScene);
-                        if (subBracketSc) {
-                            applySceneTransition(subBracketSc, true);
-                            continue;
-                        }
-                        const shifted = detectNarrativeSceneShift(plain, currentScene);
-                        if (shifted) {
-                            applySceneTransition(shifted.scene, shifted.hardTransition);
-                        }
-                        const inlineTalk = tryResolveInlineNarrativeSpeech(chunkRaw, bubbles);
-                        if (inlineTalk) {
-                            pushBeatWithScene(inlineTalk);
-                            continue;
-                        }
-                        pushBeatWithScene({
-                            kind: 'narration',
-                            speaker: '',
-                            isUser: false,
-                            text: plain,
-                            html,
-                        });
                     }
                     continue;
                 }
             }
+            flushTrailingDirectorCommands();
             if (beats.length > 0 || choices.length > 0) {
-                return { isOpening: false, openingHtml: '', scene: currentScene || scene, styles, choices, beats };
+                return { isOpening: false, openingHtml: '', scene: beats[0]?.scene || scene || currentScene, styles, choices, beats, hasDirectorCommands: dirAnchorSeq > 0 };
             }
             // 若气泡解析器异常返回 0 拍但剥离后仍有正文，继续落入下方兜底轻量解析，绝不误报“内容为空”
         }
@@ -1178,74 +1214,72 @@ export function createGalStageEngine() {
             });
 
         for (const rawLine of cleaned.split(/\r?\n/)) {
-            const line = rawLine.trim();
-            if (!line) continue;
-            const fxLineM = line.match(/^【场景：__DL_FX_ANCHOR_(\d+)__】$/);
-            if (fxLineM && stagedFx.has(Number(fxLineM[1]))) {
-                pendingFx = stagedFx.get(Number(fxLineM[1]));
-                continue;
-            }
-            const anchorM = line.match(/^【场景：__DL_SCENE_ANCHOR_(\d+)__】$/);
-            if (anchorM && stagedScenes.has(Number(anchorM[1]))) {
-                applySceneTransition(stagedScenes.get(Number(anchorM[1])), true);
-                continue;
-            }
-            const bracketSc = parseBracketSceneLine(line, currentScene);
-            if (bracketSc) {
-                applySceneTransition(bracketSc, true);
-                continue;
-            }
-            const talkMatch = line.match(/^【([^】]{1,24})】\s*(?:[{｛]([\s\S]+?)[}｝]|[：:]\s*([\s\S]+))$/);
-            if (talkMatch) {
-                const sp = talkMatch[1].trim();
-                const content = (talkMatch[2] || talkMatch[3] || '').trim();
-                if (content) {
-                    pushBeatWithScene({
-                        kind: 'talk',
-                        speaker: sp,
-                        isUser: false,
-                        text: stripHtmlToPlain(content) || content,
-                        html: renderSafeInlineHtml(content),
-                    });
-                }
-                continue;
-            }
-            const psychMatch = line.match(/^【([^】]{1,24})】\s*[（(]([\s\S]+?)[）)]$/);
-            if (psychMatch) {
-                const sp = psychMatch[1].trim();
-                const content = psychMatch[2].trim();
-                if (content) {
-                    pushBeatWithScene({
-                        kind: 'psych',
-                        speaker: sp,
-                        isUser: false,
-                        text: stripHtmlToPlain(content) || content,
-                        html: renderSafeInlineHtml(content),
-                    });
-                }
-                continue;
-            }
-            for (const narChunk of splitGalNarrationChunks(line, 88)) {
-                const plain = stripHtmlToPlain(narChunk) || narChunk;
-                const shifted = detectNarrativeSceneShift(plain, currentScene);
-                if (shifted) {
-                    applySceneTransition(shifted.scene, shifted.hardTransition);
-                }
-                const inlineTalk = tryResolveInlineNarrativeSpeech(narChunk, null);
-                if (inlineTalk) {
-                    pushBeatWithScene(inlineTalk);
+            const segments = String(rawLine || '').split(ANCHOR_SPLIT_RX);
+            for (const rawSeg of segments) {
+                const line = String(rawSeg || '').trim();
+                if (!line) continue;
+                if (consumeAnchorToken(line)) continue;
+                const bracketSc = parseBracketSceneLine(line, currentScene);
+                if (bracketSc) {
+                    applySceneTransition(bracketSc, true);
                     continue;
                 }
-                pushBeatWithScene({
-                    kind: 'narration',
-                    speaker: '',
-                    isUser: false,
-                    text: plain,
-                    html: renderSafeInlineHtml(narChunk),
-                });
+                const talkMatch = line.match(/^【([^】]{1,24})】\s*(?:[{｛]([\s\S]+?)[}｝]|[：:]\s*([\s\S]+))$/);
+                if (talkMatch) {
+                    const sp = talkMatch[1].trim();
+                    const content = (talkMatch[2] || talkMatch[3] || '').trim();
+                    if (content) {
+                        pushBeatWithScene({
+                            kind: 'talk',
+                            speaker: sp,
+                            isUser: false,
+                            text: stripHtmlToPlain(content) || content,
+                            html: renderSafeInlineHtml(content),
+                        });
+                    }
+                    continue;
+                }
+                const psychMatch = line.match(/^【([^】]{1,24})】\s*[（(]([\s\S]+?)[）)]$/);
+                if (psychMatch) {
+                    const sp = psychMatch[1].trim();
+                    const content = psychMatch[2].trim();
+                    if (content) {
+                        pushBeatWithScene({
+                            kind: 'psych',
+                            speaker: sp,
+                            isUser: false,
+                            text: stripHtmlToPlain(content) || content,
+                            html: renderSafeInlineHtml(content),
+                        });
+                    }
+                    continue;
+                }
+                for (const narChunk of splitGalNarrationChunks(line, 88)) {
+                    if (consumeAnchorToken(narChunk)) continue;
+                    const plain = stripHtmlToPlain(narChunk) || narChunk;
+                    if (!hasDirectorBgTags) {
+                        const shifted = detectNarrativeSceneShift(plain, currentScene);
+                        if (shifted) {
+                            applySceneTransition(shifted.scene, shifted.hardTransition);
+                        }
+                    }
+                    const inlineTalk = tryResolveInlineNarrativeSpeech(narChunk, null);
+                    if (inlineTalk) {
+                        pushBeatWithScene(inlineTalk);
+                        continue;
+                    }
+                    pushBeatWithScene({
+                        kind: 'narration',
+                        speaker: '',
+                        isUser: false,
+                        text: plain,
+                        html: renderSafeInlineHtml(narChunk),
+                    });
+                }
             }
         }
-        return { isOpening: false, openingHtml: '', scene: currentScene || scene, styles, choices, beats };
+        flushTrailingDirectorCommands();
+        return { isOpening: false, openingHtml: '', scene: beats[0]?.scene || scene || currentScene, styles, choices, beats, hasDirectorCommands: dirAnchorSeq > 0 };
     }
 
     function buildStyles() {
@@ -3569,6 +3603,16 @@ html[data-gal-theme="dark"] textarea::placeholder {
         let lastTriggeredBeatFxKey = '';
         let settingsTab = 'general';
         let pendingNewTurnBaselineIndex = -1;
+        let beatDirectorTimeline = [];
+
+        function rebuildBeatDirectorTimeline(state) {
+            const dState = options?.directorState;
+            if (dState && typeof dState.buildBeatTimeline === 'function' && beats.length > 0) {
+                beatDirectorTimeline = dState.buildBeatTimeline(beats, state?.era || '');
+            } else {
+                beatDirectorTimeline = [];
+            }
+        }
 
         function setUiHidden(hidden) {
             const on = Boolean(hidden);
@@ -3875,24 +3919,35 @@ html[data-gal-theme="dark"] textarea::placeholder {
             return { era, location: loc, time, weather };
         }
 
-        function updateBackground(scene, state, force = false) {
+        function updateBackground(scene, state, force = false, beatDirSnap = null) {
             const assets = getAssets();
             const dMatcher = options?.matcher;
             if (!assets && !dMatcher) return;
             const eff = resolveEffectiveScene(scene || lastScene, state);
-            const parts = [eff.location, eff.time, eff.weather].filter(Boolean);
+            const snapBg = beatDirSnap?.background || null;
+            const parts = [snapBg?.location || eff.location, snapBg?.time || eff.time, eff.weather].filter(Boolean);
             sceneTextEl.textContent = parts.length ? parts.join(' · ') : '斗罗纪元';
 
             if (manualBgSlug && !force) return;
             const dState = options?.directorState;
             const hasExplicitBeatBg = Boolean(scene?.fromDirectorBg && scene?.location);
-            const dBg = dState?.background?.match;
-            const dBgPath = (!hasExplicitBeatBg && dBg?.matched) ? (dBg.entry?.path || dBg.urls?.[0] || '') : '';
-            const bgKey = `${eff.era}|${hasExplicitBeatBg ? 'beat:' : ''}${dBgPath}|${eff.location}|${eff.time}|${eff.weather}`;
+            const snapBgMatch = snapBg?.match?.matched ? snapBg.match : null;
+            const dBg = (!beatDirSnap && !hasExplicitBeatBg && dState?.background?.match?.matched) ? dState.background.match : null;
+            const activeBgPath = snapBgMatch?.entry?.path || snapBgMatch?.urls?.[0] || dBg?.entry?.path || dBg?.urls?.[0] || '';
+            const bgKey = `${beatDirSnap?.era || eff.era}|${snapBgMatch ? 'tl:' : (hasExplicitBeatBg ? 'beat:' : '')}${activeBgPath}|${snapBg?.location || eff.location}|${snapBg?.time || eff.time}|${eff.weather}`;
             if (!force && bgKey === lastBgKey) return;
             lastBgKey = bgKey;
 
-            // 1) 当本拍携带明确的 [背景:地点|时段] 指令时，优先直接按本拍地点+时段匹配（支持跨时代现代/星际场景实时切图）
+            // 1) 最高优先级：按当前拍时间轴已解析的导演背景（保证第 0 拍就是第 0 拍的场景，绝不串用末尾场景！）
+            if (snapBgMatch && snapBgMatch.urls?.length) {
+                const sParts = [snapBg.location || snapBgMatch.entry?.location, snapBg.time || snapBgMatch.entry?.timeBucket].filter(Boolean);
+                if (sParts.length) sceneTextEl.textContent = sParts.join(' · ');
+                applyBgUrl(snapBgMatch.urls[0], snapBgMatch.urls.slice(1));
+                if (snapBg.filter) triggerStageEffect(snapBg.filter);
+                return;
+            }
+
+            // 2) 当本拍携带明确的 [背景:地点|时段] 指令但未走 timeline 时，直接按本拍地点+时段匹配
             if (hasExplicitBeatBg && dMatcher && typeof dMatcher.matchBackground === 'function') {
                 let beatMatch = dMatcher.matchBackground({
                     location: scene.location,
@@ -3915,7 +3970,7 @@ html[data-gal-theme="dark"] textarea::placeholder {
                 }
             }
 
-            // 2) 其次使用导演状态机已命中的背景
+            // 3) 其次使用导演状态机已命中的背景（仅在无按拍时间轴时使用）
             if (dBg && dBg.matched && dBg.urls?.length) {
                 const dParts = [dState.background.location, dState.background.time].filter(Boolean);
                 if (dParts.length) sceneTextEl.textContent = dParts.join(' · ');
@@ -4372,7 +4427,16 @@ html[data-gal-theme="dark"] textarea::placeholder {
             }
         }
 
-        function hasActiveDirectorStage() {
+        function hasActiveDirectorStage(beatDirSnap = null) {
+            if (beatDirSnap) {
+                return Boolean(
+                    beatDirSnap.hasDirectorActivity
+                    || beatDirSnap.slots?.left
+                    || beatDirSnap.slots?.center
+                    || beatDirSnap.slots?.right
+                    || beatDirSnap.hiddenProtagonist
+                );
+            }
             const dState = options?.directorState;
             if (!dState) return false;
             return Boolean(
@@ -4384,10 +4448,10 @@ html[data-gal-theme="dark"] textarea::placeholder {
             );
         }
 
-        function getDirectorResolvedActors(activeSpeaker) {
+        function getDirectorResolvedActors(activeSpeaker, beatDirSnap = null) {
             const dState = options?.directorState;
-            if (!dState) return [];
-            const snap = dState.getSnapshot();
+            if (!beatDirSnap && !dState) return [];
+            const snap = beatDirSnap || dState.getSnapshot();
             const orderKeys = ['left', 'center', 'right'].filter((k) => snap.slots?.[k]?.match?.matched && snap.slots[k].match.urls?.length);
             if (orderKeys.length === 0) return [];
             const totalSeats = orderKeys.length;
@@ -4436,6 +4500,7 @@ html[data-gal-theme="dark"] textarea::placeholder {
         }
 
         function buildTurnCast(state) {
+            rebuildBeatDirectorTimeline(state);
             turnCast.length = 0;
             const assets = getAssets();
             if (!assets) return;
@@ -4837,10 +4902,25 @@ html[data-gal-theme="dark"] textarea::placeholder {
 
         function preloadUpcomingBeats(fromIdx, state) {
             const assets = getAssets();
-            if (!assets) return;
             const era = state?.era || 'D1';
             const end = Math.min(beats.length - 1, fromIdx + 4);
             for (let j = Math.max(0, fromIdx); j <= end; j++) {
+                // 预加载按拍导演时间轴中的背景与角色立绘，切拍零延迟
+                const tlSnap = beatDirectorTimeline[j];
+                if (tlSnap) {
+                    const bgUrls = tlSnap.background?.match?.urls;
+                    if (Array.isArray(bgUrls) && bgUrls.length > 0) {
+                        preloadImage(bgUrls[0], bgUrls.slice(1));
+                    }
+                    for (const sk of ['left', 'center', 'right']) {
+                        const spUrls = tlSnap.slots?.[sk]?.match?.urls;
+                        if (Array.isArray(spUrls) && spUrls.length > 0) {
+                            preloadImage(spUrls[0], spUrls.slice(1));
+                        }
+                    }
+                    if (tlSnap.hasDirectorActivity) continue;
+                }
+                if (!assets) continue;
                 const b = beats[j];
                 if (!b || (b.kind !== 'talk' && b.kind !== 'psych') || !b.speaker) continue;
                 const outfitMem = sceneOutfitMap.get(`${era}|${b.speaker}`);
@@ -4864,9 +4944,9 @@ html[data-gal-theme="dark"] textarea::placeholder {
             }
         }
 
-        function renderActorsForBeat(idx, state) {
+        function renderActorsForBeat(idx, state, beatDirSnap = null) {
             const assets = getAssets();
-            if (!assets) return;
+            if (!assets && !beatDirSnap) return;
 
             const curBeat = beats[idx] || null;
             const activeSpeaker = (curBeat && (curBeat.kind === 'talk' || curBeat.kind === 'psych')) ? curBeat.speaker : '';
@@ -4874,9 +4954,9 @@ html[data-gal-theme="dark"] textarea::placeholder {
             const era = state?.era || 'D1';
             const curLoc = String(lastScene?.location || state?.location || '');
 
-            // 导演指令严格优先：一旦有 [登场]/[表情]/[换装]/[退场]/[清场]，100% 只渲染导演状态机的确切槽位，彻底杜绝旁白误抓与立绘乱出！
-            if (hasActiveDirectorStage()) {
-                const dirResolved = getDirectorResolvedActors(activeSpeaker);
+            // 导演指令严格优先（按拍时间轴）：本拍仅显示截至本拍生效的 [登场]/[表情]/[换装]/[退场]/[清场]，绝不提前剧透后续拍的角色！
+            if (hasActiveDirectorStage(beatDirSnap)) {
+                const dirResolved = getDirectorResolvedActors(activeSpeaker, beatDirSnap);
                 const keepNames = new Set(dirResolved.map((it) => it.name));
                 actorOrder.length = 0;
                 for (const it of dirResolved) actorOrder.push(it.name);
@@ -5328,18 +5408,22 @@ html[data-gal-theme="dark"] textarea::placeholder {
                 ? '点击继续 ▾'
                 : (isGenerating ? 'AI 生成中…' : '本回合完');
 
+            const beatDirSnap = beatDirectorTimeline[beatIndex] || null;
             if (beat?.scene && (beat.scene.location || beat.scene.time)) {
                 lastScene = beat.scene;
-                updateBackground(beat.scene, state, false);
             }
-            if (beat?.fx) {
-                const fxKey = `${lastFloorKey}|${beatIndex}|${beat.fx}`;
+            if (beatDirSnap?.background || (beat?.scene && (beat.scene.location || beat.scene.time))) {
+                updateBackground(beat?.scene || lastScene, state, false, beatDirSnap);
+            }
+            const beatFx = beatDirSnap?.fx || beat?.fx || '';
+            if (beatFx) {
+                const fxKey = `${lastFloorKey}|${beatIndex}|${beatFx}`;
                 if (fxKey !== lastTriggeredBeatFxKey) {
                     lastTriggeredBeatFxKey = fxKey;
-                    triggerStageEffect(beat.fx);
+                    triggerStageEffect(beatFx);
                 }
             }
-            renderActorsForBeat(beatIndex, state);
+            renderActorsForBeat(beatIndex, state, beatDirSnap);
             typeBeatHtml(beat.html || escapeHtml(beat.text), instant);
             if (activeDrawer === 'log') renderLogDrawer();
         }
@@ -6148,11 +6232,10 @@ html[data-gal-theme="dark"] textarea::placeholder {
             }
 
             if (isStreaming) {
-                if (prevBeatsLen === 0 || (sceneChanged && beatIndex >= beats.length - 1)) {
-                    updateBackground(parsed.scene || lastScene, state, false);
-                }
                 if (prevBeatsLen === 0 && beats.length > 0) {
                     buildTurnCast(state);
+                    const snap0 = beatDirectorTimeline[0] || null;
+                    updateBackground(beats[0]?.scene || parsed.scene || lastScene, state, false, snap0);
                     if (locationChanged) {
                         clearActors(false);
                     } else {
@@ -6210,7 +6293,6 @@ html[data-gal-theme="dark"] textarea::placeholder {
             }
 
             buildTurnCast(state);
-            updateBackground(parsed.scene || lastScene, state, false);
 
             if (shouldResetToStart) {
                 beatIndex = 0;
@@ -6231,6 +6313,8 @@ html[data-gal-theme="dark"] textarea::placeholder {
             } else if (beatIndex >= beats.length) {
                 beatIndex = Math.max(0, beats.length - 1);
             }
+            const curTargetSnap = beatDirectorTimeline[beatIndex] || null;
+            updateBackground(beats[beatIndex]?.scene || parsed.scene || lastScene, state, false, curTargetSnap);
             renderBeat(beatIndex, !shouldResetToStart);
         }
 

@@ -425,26 +425,64 @@ export class AssetMatcher {
         const tokens = tokenizeLocation(location);
         const queryGroups = detectBgSemanticGroups(location);
         const isModernOrSciFiQuery = /(?:现代|都市|城市|十字路口|马路|高楼|霓虹|街区|商业广场|商业街|商业大道|咖啡厅|公寓|地铁|公交|红绿灯|星际|战舰|舰桥|太空|机甲|飞船|联邦|列车|高铁)/.test(location);
+        const querySpace = detectSpaceType(location);
         let best = null;
         let bestScore = 0;
 
         for (const bg of candidatePool) {
             let locScore = 0;
+            const bgLocLower = String(bg.location || '').toLowerCase();
             const hay = `${bg.location} ${bg.desc} ${(bg.keywords || []).join(' ')}`.toLowerCase();
             const locLower = location.toLowerCase();
 
-            if (bg.id.toLowerCase() === locLower || bg.location.toLowerCase() === locLower) {
-                locScore += 200;
-            } else if (bg.location.toLowerCase().includes(locLower) || locLower.includes(bg.location.toLowerCase())) {
-                locScore += 120;
+            if (bg.id.toLowerCase() === locLower || bgLocLower === locLower) {
+                locScore += 240;
+            } else if (bgLocLower.includes(locLower) || locLower.includes(bgLocLower)) {
+                locScore += 130;
             }
 
-            for (const tok of tokens) {
+            // Score tokens WITHOUT letting overlapping 2/3-char n-grams inflate a single phrase infinitely:
+            // track matched spans in locLower so each distinct semantic chunk contributes fairly.
+            const matchedSpans = new Set();
+            let tokenBonus = 0;
+            const sortedTokens = tokens.slice().sort((a, b) => b.length - a.length);
+            for (const tok of sortedTokens) {
                 if (tok.length < 2) continue;
-                if (Array.isArray(bg.keywords) && bg.keywords.some((kw) => kw === tok)) {
-                    locScore += 45 + tok.length * 6;
-                } else if (hay.includes(tok.toLowerCase())) {
-                    locScore += 22 + tok.length * 4;
+                const tokLow = tok.toLowerCase();
+                // Skip sub-token if a longer token containing it already matched this bg
+                let covered = false;
+                for (const prev of matchedSpans) {
+                    if (prev.includes(tokLow)) { covered = true; break; }
+                }
+                if (covered) continue;
+
+                const isExactKw = Array.isArray(bg.keywords) && bg.keywords.some((kw) => kw === tok);
+                if (isExactKw) {
+                    tokenBonus += 48 + Math.min(tok.length, 6) * 8;
+                    matchedSpans.add(tokLow);
+                } else if (bgLocLower.includes(tokLow)) {
+                    tokenBonus += 34 + Math.min(tok.length, 6) * 6;
+                    matchedSpans.add(tokLow);
+                } else if (hay.includes(tokLow)) {
+                    tokenBonus += 18 + Math.min(tok.length, 6) * 4;
+                    matchedSpans.add(tokLow);
+                }
+            }
+            locScore += Math.min(tokenBonus, 240);
+
+            // High-specificity landmark & terrain bonuses (prevent generic "史莱克"/"城" from beating "废墟"/"冰原"/"操场"/"湖畔")
+            const specificTerms = [
+                '废墟', '冰原', '冰洋', '极北', '操场', '湖畔', '海神湖', '海神缘',
+                '教室', '食堂', '图书馆', '宿舍', '卧室', '小屋', '出租屋', '小院',
+                '傲来城', '东海学院', '东海城', '红山学院', '血神军团', '魔鬼岛', '升灵台',
+                '万兽台', '龙谷', '深渊', '星斗', '明都', '传灵塔', '唐门', '星罗', '天斗', '天海',
+                '擂台', '斗魂场', '工坊', '锻造', '实验室', '拍卖', '皇宫', '议会', '列车', '街道', '广场', '商业',
+            ];
+            for (const term of specificTerms) {
+                if (location.includes(term)) {
+                    if (bgLocLower.includes(term) || hay.includes(term)) {
+                        locScore += 62;
+                    }
                 }
             }
 
@@ -456,29 +494,41 @@ export class AssetMatcher {
                     if (bgGroups.includes(g)) shared++;
                 }
                 if (shared > 0) {
-                    locScore += shared * 40;
+                    locScore += shared * 44;
                 }
             }
 
             if (locScore <= 0) continue;
 
             let totalScore = locScore;
-            if (bg._poolPriority === 3) totalScore += 26;
-            else if (bg._poolPriority === 2) totalScore += 14;
-            else if (bg._poolPriority === 0) {
-                // Allow cross-era backgrounds whenever query is modern/sci-fi OR strong semantic hit
-                if (isModernOrSciFiQuery && /(?:现代|商业|大道|广场|都市|咖啡|公寓|星际|战舰|舰桥|机甲|列车|实验室)/.test(hay)) {
-                    totalScore += 24;
+
+            // Strong Indoor vs Outdoor coherence: never put an indoor bedroom/dorm when query asks for outdoor lakeside/street/plaza/ruins!
+            const bgSpace = detectBgSpaceType(bg);
+            if (querySpace && bgSpace) {
+                if (querySpace === bgSpace) {
+                    totalScore += 42;
                 } else {
-                    totalScore -= 8;
+                    totalScore -= 78;
+                }
+            }
+
+            // Strong Era fidelity: prefer active era (+95) and common (+40), penalize wrong era (-55)
+            // unless the query is explicitly modern/sci-fi and matched a modern/sci-fi backdrop.
+            if (bg._poolPriority === 3) totalScore += 95;
+            else if (bg._poolPriority === 2) totalScore += 40;
+            else if (bg._poolPriority === 0) {
+                if (isModernOrSciFiQuery && /(?:现代|商业|大道|广场|都市|咖啡|公寓|星际|战舰|舰桥|机甲|列车|实验室)/.test(hay)) {
+                    totalScore += 18;
+                } else {
+                    totalScore -= 55;
                 }
             }
 
             if (canonTime) {
-                if (bg.timeBucket === canonTime) totalScore += 42;
-                else if (canonTime === '夜晚' && bg.timeBucket === '黄昏') totalScore += 10;
-                else if (canonTime === '清晨' && bg.timeBucket === '日间') totalScore += 12;
-                else totalScore -= 14;
+                if (bg.timeBucket === canonTime) totalScore += 34;
+                else if (canonTime === '夜晚' && bg.timeBucket === '黄昏') totalScore += 8;
+                else if (canonTime === '清晨' && bg.timeBucket === '日间') totalScore += 10;
+                else totalScore -= 10;
             }
 
             if (totalScore > bestScore) {
@@ -532,7 +582,9 @@ const BG_SEMANTIC_GROUPS = [
     ['arena_battle', ['擂台', '比武', '演武场', '斗魂场', '试炼', '训练场', '广场', '战场', '防线', '要塞', '校场']],
     ['medical', ['医院', '病房', '医务室', '药房', '诊所', '疗伤']],
     ['forge_lab', ['铁匠铺', '锻造', '工坊', '实验室', '试验室', '研发', '炼药', '铸造', '魂导', '机甲', '斗铠']],
-    ['water_sea', ['海滨', '海边', '沙滩', '海面', '海船', '甲板', '船舱', '海神湖', '湖畔', '湖心', '瀑布', '水潭', '长廊', '大桥', '公园', '河边', '码头']],
+    ['water_sea', ['海滨', '海边', '沙滩', '海面', '海船', '甲板', '船舱', '海神湖', '湖畔', '湖心', '瀑布', '水潭', '长廊', '大桥', '公园', '河边', '码头', '冰洋', '海岸', '礁石']],
+    ['snow_ice', ['极北', '冰原', '冰洋', '雪原', '雪山', '风雪', '冰川', '雪地', '冰岩']],
+    ['ruins_disaster', ['废墟', '残骸', '焦土', '遗址', '重建', '新芽']],
     ['cave_dungeon', ['山洞', '洞穴', '遗迹', '石廊', '地牢', '禁闭室', '密室', '地底', '地宫', '储藏库', '古庙', '山神庙', '破庙', '柴房', '仓库']],
     ['study_library', ['书房', '图书馆', '藏书室', '办公室', '会客室', '休息室', '静室', '冥想', '修炼室']],
     ['bath_onsen', ['温泉', '汤池', '浴场', '浴室', '盥洗间', '厕所']],
@@ -540,6 +592,30 @@ const BG_SEMANTIC_GROUPS = [
     ['market_auction', ['拍卖场', '拍卖行', '商行', '杂货铺', '商店', '聚宝阁', '酒店', '旅馆']],
     ['military', ['军营', '营房', '血神', '军团', '指挥', '会议室', '哨所']],
 ];
+
+const OUTDOOR_HINT_RE = /(?:外景|操场|湖畔|海神湖|广场|废墟|高空|天空|街道|街头|十字路口|马路|路口|商业大道|林荫道|步道|大道|小路|山路|官道|小院|院子|门外|门口|校门|宿舍外|屋顶|海边|海滨|海岸|海面|沙滩|礁石|冰原|冰洋|雪原|雪山|森林|树林|林间|山谷|荒野|荒原|野外|郊外|原野|悬崖|擂台|港口|公园|石桥|码头|战场|防线|营地|前线)/;
+const INDOOR_HINT_RE = /(?:室内|出租屋|卧室|房间|宿舍(?!外|门)|寝室|公寓|套房|客厅|屋内|屋里|木屋|教室|讲堂|食堂|餐厅|图书馆|藏书室|大厅|大殿|厅堂|正殿|议事|包厢|办公室|实验室|工坊|锻造室|密室|地牢|病房|医务室|车厢|书房|酒馆|客栈|咖啡厅|营房|会议室|觉醒室|储物|仓库|柴房)/;
+
+function detectSpaceType(str) {
+    const s = String(str || '');
+    if (!s) return '';
+    // Check explicit suffix modifiers like "宿舍外"/"校门口"/"屋顶" as outdoor first
+    if (/(?:外|门口|门前|广场|操场|湖畔|街道|街头|高空|废墟|冰原|冰洋|雪原|森林|树林|海岸)$/.test(s)) {
+        return 'outdoor';
+    }
+    const isOut = OUTDOOR_HINT_RE.test(s);
+    const isIn = INDOOR_HINT_RE.test(s);
+    if (isOut && !isIn) return 'outdoor';
+    if (isIn && !isOut) return 'indoor';
+    return '';
+}
+
+function detectBgSpaceType(bg) {
+    if (!bg) return '';
+    if (bg.space === '室内') return 'indoor';
+    if (bg.space === '外景') return 'outdoor';
+    return detectSpaceType(`${bg.location || ''} ${bg.desc || ''}`);
+}
 
 function detectBgSemanticGroups(str) {
     const s = String(str || '');

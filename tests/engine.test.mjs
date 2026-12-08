@@ -409,4 +409,75 @@ test('v1.0.2 regressions: CSS leak filter, FX tags, BG semantics, non-destructiv
     assert.match(adapterSrc, /dataset\?\.generating\s*===\s*'true'/, 'adapter must read document.body.dataset.generating');
     assert.match(stageSrc, /dataset\?\.generating\s*===\s*'true'/, 'stage must read document.body.dataset.generating');
     assert.doesNotMatch(stageSrc, /sendEl\.classList\?\.contains\?\.\('displayNone'\)/, 'stage must NOT treat #send_but.displayNone as generating');
+
+    // 6. Regression for v1.0.4: per-beat director timeline (no end-of-turn BG/sprite overwrite, accurate indoor/outdoor & era BG matching, positional 战斗 outfit parsing)
+    const multiSceneTurn = [
+        '<douluo_scene time="联邦历·十年" location="傲来城·小院" />',
+        '[背景: 地球单间出租屋, 黄昏]',
+        '二十一岁的罹铭合上手里那本泛黄的小说，叹了口气。',
+        '[背景: 东海学院操场, 日间]',
+        '[登场: 古月, 右, 校服, 平静]',
+        '【古月】{欢迎来到东海学院零班。}',
+        '[背景: 史莱克学院海神湖畔, 夜晚]',
+        '[换装: 古月, 礼服]',
+        '[表情: 古月, 害羞]',
+        '【古月】{今晚的湖风很轻。}',
+        '[背景: 史莱克学院宿舍外, 清晨]',
+        '[登场: 唐舞麟, 左, 校服, 认真]',
+        '[登场: 谢邂, 右, 校服, 认真]',
+        '【唐舞麟】{我们一起去找古月。}',
+        '[背景: 史莱克城废墟至北方冰洋高空, 黄昏]',
+        '[清场]',
+        '[登场: 罹铭, 左, 战斗, 认真]',
+        '[登场: 古月娜, 右, 常服, 平静]',
+        '[镜效: 闪白]',
+        '【古月娜】{别回头，跟我走。}',
+    ].join('\n');
+
+    const d3State = new GalStageState(matcher, { era: 'D3', protagonistNames: ['罹铭'] });
+    d3State.replayTranscript([{ isUser: false, name: 'AI', text: multiSceneTurn }]);
+    const parsedMulti = DouluoGalStage.extractBeats(multiSceneTurn, { era: 'D3', player: { name: '罹铭' } });
+    assert.equal(parsedMulti.hasDirectorCommands, true);
+    assert.ok(parsedMulti.beats.length >= 5, `expected >= 5 beats, got ${parsedMulti.beats.length}`);
+    assert.ok(parsedMulti.beats.every((b) => !/⟦DL|\[背景|\[登场|\[换装|\[表情|\[清场|\[镜效/.test(b.text + b.html)), 'zero director anchors or tags may leak into beat text/html');
+
+    const timeline = d3State.buildBeatTimeline(parsedMulti.beats, 'D3');
+    assert.equal(timeline.length, parsedMulti.beats.length);
+
+    // Beat 0: Earth rental room (indoor D3 home, NOT outdoor ruins or D4) and no 古月娜 leaked from turn end!
+    const b0 = timeline[0];
+    assert.equal(b0.background?.match?.entry?.era, 'D3', `expected D3 indoor room for 出租屋, got ${b0.background?.match?.entry?.era}/${b0.background?.match?.entry?.location}`);
+    assert.match(b0.background?.match?.entry?.location || '', /屋|室|宿舍|客厅|房间/, 'rental room must match an indoor room, never an outdoor canyon/cliff');
+    assert.equal(b0.slots.left, null, 'Beat 0 must not leak future actors from end of turn');
+    assert.equal(b0.slots.center, null);
+    assert.equal(b0.slots.right, null);
+
+    // Beat 1: 东海学院操场 -> D3 东海学院 playground + 古月 (校服/平静)
+    const b1 = timeline[1];
+    assert.match(b1.background?.match?.entry?.location || '', /东海学院.*操场/, `expected 东海学院操场, got ${b1.background?.match?.entry?.location}`);
+    assert.equal(b1.slots.right?.character, '古月');
+    assert.equal(b1.slots.right?.outfit, '校服');
+
+    // Beat 2: 海神湖畔 -> D3 海神湖畔 + 古月 switched to 礼服/害羞
+    const b2 = timeline[2];
+    assert.match(b2.background?.match?.entry?.location || '', /海神/, `expected 海神湖畔, got ${b2.background?.match?.entry?.location}`);
+    assert.equal(b2.slots.right?.character, '古月');
+    assert.equal(b2.slots.right?.outfit, '礼服');
+    assert.equal(b2.slots.right?.mood, '害羞');
+
+    // Beat 3: 史莱克学院宿舍外 -> D3 史莱克宿舍 + 唐舞麟 (left) & 谢邂 (right)
+    const b3 = timeline[3];
+    assert.match(b3.background?.match?.entry?.location || '', /史莱克.*宿舍/, `expected 史莱克宿舍, got ${b3.background?.match?.entry?.location}`);
+    assert.equal(b3.slots.left?.character, '唐舞麟');
+    assert.equal(b3.slots.right?.character, '谢邂');
+
+    // Beat 4: 史莱克城废墟 -> cleared 唐舞麟/谢邂, 古月娜 enters on right, fx=闪白, 战斗 parsed as outfit (not mood)
+    const b4 = timeline[4];
+    assert.match(b4.background?.match?.entry?.location || '', /史莱克.*废墟/, `expected 史莱克城废墟, got ${b4.background?.match?.entry?.location}`);
+    assert.equal(b4.slots.left, null, 'protagonist 罹铭 is OFF by default and 唐舞麟 was cleared by [清场]');
+    assert.equal(b4.slots.right?.character, '古月娜');
+    assert.equal(b4.fx, '闪白');
+    const parsedBattleShow = protoMod.parseDirectorTag('[登场: 罹铭, 左, 战斗, 认真]');
+    assert.equal(parsedBattleShow?.outfit, '战斗', 'positional 战斗 + 认真 must parse 战斗 as outfit and 认真 as mood');
+    assert.equal(parsedBattleShow?.mood, '认真');
 });

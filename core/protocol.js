@@ -251,11 +251,42 @@ function classifyPositionalToken(seg, cmdType, posIndex, params) {
         params.era = clean.toUpperCase() === 'COMMON' ? 'common' : clean.toUpperCase();
         return;
     }
-    if (KNOWN_MOODS.has(clean) && !params.mood) {
-        params.mood = MOOD_SYNONYM_MAP[clean] || clean;
+    const isKnownMood = KNOWN_MOODS.has(clean);
+    const isKnownOutfit = KNOWN_OUTFITS.has(clean) || /(?:校服|常服|礼服|神装|军装|斗铠|正装|长裙|劲装|黑衣|铠甲|战甲|古风|暗黑)/.test(clean);
+
+    // Ambiguous tokens like "战斗"/"战损" belong to BOTH outfit and mood.
+    // In `[登场: 角色, 位, 装, 情]`, posIndex === 2 is the outfit slot!
+    if (isKnownMood && isKnownOutfit) {
+        if (cmdType === 'outfit' || (cmdType === 'show' && posIndex === 2 && !params.outfit)) {
+            params.outfit = clean;
+            return;
+        }
+        if (!params.mood) {
+            params.mood = MOOD_SYNONYM_MAP[clean] || clean;
+            return;
+        }
+        if (!params.outfit) {
+            params.outfit = clean;
+            return;
+        }
         return;
     }
-    if ((KNOWN_OUTFITS.has(clean) || /(?:校服|常服|礼服|神装|军装|斗铠|正装|长裙|劲装|黑衣|铠甲|战甲|古风|暗黑)/.test(clean)) && !params.outfit) {
+
+    if (isKnownMood) {
+        // If an earlier ambiguous token (e.g. "战斗") landed in mood and a pure mood (e.g. "认真") arrives,
+        // shift the ambiguous token to outfit and assign this pure mood cleanly!
+        if (params.mood && !params.outfit && KNOWN_OUTFITS.has(params.mood)) {
+            params.outfit = params.mood;
+            params.mood = MOOD_SYNONYM_MAP[clean] || clean;
+            return;
+        }
+        if (!params.mood) {
+            params.mood = MOOD_SYNONYM_MAP[clean] || clean;
+            return;
+        }
+        return;
+    }
+    if (isKnownOutfit && !params.outfit) {
         params.outfit = clean;
         return;
     }
