@@ -2534,35 +2534,136 @@ body.dl-gal-ui-hidden #douluo-floating-hud-root .dl-mascot-wrap {
   #${ROOT_ID} .dl-gal-drawer { top: 54px; right: 8px; left: 8px; width: auto; bottom: 10px; }
 }
 
-/* 手机端强制横屏 Gal 模式（竖屏持握自动旋转 90° 铺满全屏，横屏持握紧凑铺满横屏视野） */
-#${ROOT_ID}.is-mobile-landscape {
-  position: fixed !important;
-  inset: auto !important;
-  top: 50% !important;
-  left: 50% !important;
-  width: 100dvh !important;
-  width: 100vh !important;
-  height: 100dvw !important;
-  height: 100vw !important;
-  transform: translate(-50%, -50%) rotate(90deg) !important;
-  transform-origin: center center !important;
+/* 手机端原生全屏覆盖 Gal 模式（绝不强行旋转 90°，竖屏/横屏均无缝 100vw×100dvh 铺满全屏） */
+body.dl-gal-stage-active #top-bar,
+body.dl-gal-stage-active #top-settings-holder,
+body.dl-gal-stage-active #form_sheld {
+  opacity: 0 !important;
+  pointer-events: none !important;
 }
-#${ROOT_ID}.is-mobile-landscape,
+#${ROOT_ID}.is-mobile-portrait,
+#${ROOT_ID}.is-mobile-native-landscape {
+  position: fixed !important;
+  inset: 0 !important;
+  top: 0 !important;
+  left: 0 !important;
+  right: 0 !important;
+  bottom: 0 !important;
+  width: 100vw !important;
+  height: var(--gal-mobile-vh, 100dvh) !important;
+  max-width: 100vw !important;
+  max-height: 100dvh !important;
+  transform: none !important;
+  z-index: 2147483000 !important;
+  overflow: hidden !important;
+  border-radius: 0 !important;
+}
+#${ROOT_ID}.is-mobile-portrait {
+  --gal-text-size: 15px;
+}
+#${ROOT_ID}.is-mobile-portrait .dl-gal-topbar {
+  padding: max(10px, env(safe-area-inset-top, 10px)) 10px 6px !important;
+  gap: 6px !important;
+}
+#${ROOT_ID}.is-mobile-portrait .dl-gal-scene-pill {
+  max-width: 40vw !important;
+  padding: 6px 11px !important;
+  font-size: 12px !important;
+}
+#${ROOT_ID}.is-mobile-portrait .dl-gal-tools {
+  max-width: 56vw !important;
+  overflow-x: auto !important;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+  gap: 3px !important;
+  padding: 3px 4px !important;
+}
+#${ROOT_ID}.is-mobile-portrait .dl-gal-tools::-webkit-scrollbar { display: none; }
+#${ROOT_ID}.is-mobile-portrait .dl-gal-icon-btn {
+  width: 34px !important;
+  height: 34px !important;
+  flex: 0 0 auto !important;
+}
+#${ROOT_ID}.is-mobile-portrait .dl-gal-icon-btn svg {
+  width: 16px !important;
+  height: 16px !important;
+}
+#${ROOT_ID}.is-mobile-portrait .dl-gal-actors {
+  bottom: 17dvh !important;
+  top: max(54px, calc(env(safe-area-inset-top, 0px) + 46px)) !important;
+}
+#${ROOT_ID}.is-mobile-portrait .dl-gal-actor {
+  height: min(64dvh, 520px) !important;
+  max-height: 76dvh !important;
+  max-width: 90vw !important;
+  bottom: 0 !important;
+}
+#${ROOT_ID}.is-mobile-portrait .dl-gal-actor.is-half-body {
+  height: min(58dvh, 460px) !important;
+}
+#${ROOT_ID}.is-mobile-portrait .dl-gal-bottom {
+  padding: 0 8px max(10px, env(safe-area-inset-bottom, 10px)) !important;
+  gap: 7px !important;
+}
+#${ROOT_ID}.is-mobile-portrait .dl-gal-dialog {
+  width: calc(100vw - 16px) !important;
+  max-width: calc(100vw - 16px) !important;
+  min-height: 126px !important;
+  padding: 12px 15px 14px !important;
+  border-radius: 18px !important;
+}
+#${ROOT_ID}.is-mobile-portrait .dl-gal-dialog-head {
+  margin-bottom: 6px !important;
+}
+#${ROOT_ID}.is-mobile-portrait .dl-gal-text,
+#${ROOT_ID}.is-mobile-portrait .dl-gal-dialog-text {
+  font-size: 15px !important;
+  line-height: 1.72 !important;
+  max-height: 29dvh !important;
+}
+#${ROOT_ID}.is-mobile-portrait .dl-gal-inputbar {
+  width: calc(100vw - 16px) !important;
+  max-width: calc(100vw - 16px) !important;
+  padding: 6px 10px !important;
+  border-radius: 14px !important;
+}
+#${ROOT_ID}.is-mobile-portrait .dl-gal-inputbar input,
+#${ROOT_ID}.is-mobile-portrait .dl-gal-inputbar textarea {
+  font-size: 16px !important;
+  min-height: 26px !important;
+}
+#${ROOT_ID}.is-mobile-portrait .dl-gal-choices {
+  width: calc(100vw - 16px) !important;
+  gap: 7px !important;
+}
+#${ROOT_ID}.is-mobile-portrait .dl-gal-choice-btn {
+  padding: 9px 13px !important;
+  font-size: 13.5px !important;
+}
+#${ROOT_ID}.is-mobile-portrait .dl-gal-drawer {
+  top: max(54px, calc(env(safe-area-inset-top, 0px) + 46px)) !important;
+  right: 8px !important;
+  left: 8px !important;
+  width: auto !important;
+  bottom: max(10px, env(safe-area-inset-bottom, 10px)) !important;
+  border-radius: 16px !important;
+}
+#${ROOT_ID}.is-mobile-portrait .dl-gal-opening-layer {
+  inset: max(52px, calc(env(safe-area-inset-top, 0px) + 44px)) 0 0 0 !important;
+  border-radius: 0 !important;
+}
 #${ROOT_ID}.is-mobile-native-landscape {
   --gal-text-size: 14px;
 }
-#${ROOT_ID}.is-mobile-landscape .dl-gal-topbar,
 #${ROOT_ID}.is-mobile-native-landscape .dl-gal-topbar {
-  padding: 6px max(12px, env(safe-area-inset-top)) 4px max(12px, env(safe-area-inset-bottom));
+  padding: 6px max(12px, env(safe-area-inset-right, 12px)) 4px max(12px, env(safe-area-inset-left, 12px));
   gap: 8px;
 }
-#${ROOT_ID}.is-mobile-landscape .dl-gal-scene-pill,
 #${ROOT_ID}.is-mobile-native-landscape .dl-gal-scene-pill {
   max-width: 36%;
   padding: 4px 10px;
   font-size: 11.5px;
 }
-#${ROOT_ID}.is-mobile-landscape .dl-gal-tools,
 #${ROOT_ID}.is-mobile-native-landscape .dl-gal-tools {
   max-width: 60%;
   overflow-x: auto;
@@ -2570,81 +2671,67 @@ body.dl-gal-ui-hidden #douluo-floating-hud-root .dl-mascot-wrap {
   gap: 2px;
   padding: 2px 3px;
 }
-#${ROOT_ID}.is-mobile-landscape .dl-gal-icon-btn,
 #${ROOT_ID}.is-mobile-native-landscape .dl-gal-icon-btn {
-  width: 28px;
-  height: 28px;
+  width: 30px;
+  height: 30px;
   flex: none;
 }
-#${ROOT_ID}.is-mobile-landscape .dl-gal-actors,
 #${ROOT_ID}.is-mobile-native-landscape .dl-gal-actors {
   bottom: 0;
 }
-#${ROOT_ID}.is-mobile-landscape .dl-gal-actor,
 #${ROOT_ID}.is-mobile-native-landscape .dl-gal-actor {
   height: 82% !important;
   max-height: 86% !important;
   max-width: 44% !important;
   bottom: 0 !important;
 }
-#${ROOT_ID}.is-mobile-landscape .dl-gal-actor.is-half-body,
 #${ROOT_ID}.is-mobile-native-landscape .dl-gal-actor.is-half-body {
   height: 76% !important;
   bottom: 4% !important;
 }
-#${ROOT_ID}.is-mobile-landscape .dl-gal-bottom,
 #${ROOT_ID}.is-mobile-native-landscape .dl-gal-bottom {
-  padding: 0 14px 8px;
+  padding: 0 14px max(8px, env(safe-area-inset-bottom, 8px));
   gap: 5px;
 }
-#${ROOT_ID}.is-mobile-landscape .dl-gal-dialog,
 #${ROOT_ID}.is-mobile-native-landscape .dl-gal-dialog {
-  width: min(92%, 760px);
-  min-height: 86px;
-  max-height: 36%;
+  width: min(92vw, 760px);
+  min-height: 88px;
+  max-height: 38dvh;
   padding: 9px 14px 10px;
   border-radius: 14px;
 }
-#${ROOT_ID}.is-mobile-landscape .dl-gal-dialog-head,
 #${ROOT_ID}.is-mobile-native-landscape .dl-gal-dialog-head {
   margin-bottom: 4px;
 }
-#${ROOT_ID}.is-mobile-landscape .dl-gal-text,
 #${ROOT_ID}.is-mobile-native-landscape .dl-gal-text {
   font-size: 13.5px;
   line-height: 1.62;
-  max-height: 92px;
+  max-height: 96px;
 }
-#${ROOT_ID}.is-mobile-landscape .dl-gal-inputbar,
 #${ROOT_ID}.is-mobile-native-landscape .dl-gal-inputbar {
-  width: min(92%, 760px);
-  padding: 4px 8px;
+  width: min(92vw, 760px);
+  padding: 5px 8px;
   border-radius: 12px;
 }
-#${ROOT_ID}.is-mobile-landscape .dl-gal-inputbar textarea,
 #${ROOT_ID}.is-mobile-native-landscape .dl-gal-inputbar textarea {
-  font-size: 14px !important;
+  font-size: 15px !important;
   min-height: 22px;
 }
-#${ROOT_ID}.is-mobile-landscape .dl-gal-choices,
 #${ROOT_ID}.is-mobile-native-landscape .dl-gal-choices {
-  width: min(92%, 760px);
+  width: min(92vw, 760px);
   gap: 6px;
 }
-#${ROOT_ID}.is-mobile-landscape .dl-gal-choice-btn,
 #${ROOT_ID}.is-mobile-native-landscape .dl-gal-choice-btn {
   padding: 6px 12px;
   font-size: 12.5px;
 }
-#${ROOT_ID}.is-mobile-landscape .dl-gal-drawer,
 #${ROOT_ID}.is-mobile-native-landscape .dl-gal-drawer {
   top: 44px;
   right: 10px;
   left: auto;
-  width: min(420px, 64%);
+  width: min(420px, 64vw);
   bottom: 10px;
 }
-#${ROOT_ID}.is-mobile-landscape .dl-gal-opening-layer,
 #${ROOT_ID}.is-mobile-native-landscape .dl-gal-opening-layer {
   inset: 42px 0 0 0;
 }
@@ -6464,8 +6551,9 @@ html[data-gal-theme="dark"] textarea::placeholder {
         function syncMobileLandscape(active) {
             try {
                 const hw = getHostWin() || root;
-                const vw = Number(hw?.innerWidth || 0);
-                const vh = Number(hw?.innerHeight || 0);
+                const vv = hw?.visualViewport;
+                const vw = Number(vv?.width || hw?.innerWidth || 0);
+                const vh = Number(vv?.height || hw?.innerHeight || 0);
                 const hasTouch = Boolean(
                     (hw && 'ontouchstart' in hw)
                     || Number(hw?.navigator?.maxTouchPoints || 0) > 0
@@ -6473,19 +6561,16 @@ html[data-gal-theme="dark"] textarea::placeholder {
                 );
                 const minSide = Math.min(vw || 9999, vh || 9999);
                 const maxSide = Math.max(vw || 0, vh || 0);
-                const isMobileDevice = Boolean(active && minSide > 0 && ((hasTouch && minSide <= 768) || (minSide <= 540 && maxSide <= 980)));
-                const shouldForceRotate = Boolean(isMobileDevice && vh > vw);
-                const isNativeMobileLandscape = Boolean(isMobileDevice && vw >= vh);
-                stageEl.classList.toggle('is-mobile-landscape', shouldForceRotate);
+                const isMobileDevice = Boolean(active && minSide > 0 && ((hasTouch && minSide <= 820) || (minSide <= 540 && maxSide <= 1024)));
+                const isPortrait = Boolean(isMobileDevice && vh >= vw);
+                const isNativeMobileLandscape = Boolean(isMobileDevice && vw > vh);
+                stageEl.classList.remove('is-mobile-landscape');
+                stageEl.classList.toggle('is-mobile-portrait', isPortrait);
                 stageEl.classList.toggle('is-mobile-native-landscape', isNativeMobileLandscape);
-                if (active && isMobileDevice) {
-                    try {
-                        const p = hw?.screen?.orientation?.lock?.('landscape');
-                        if (p && typeof p.catch === 'function') p.catch(() => {});
-                    } catch {}
-                } else if (!active) {
-                    stageEl.classList.remove('is-mobile-landscape', 'is-mobile-native-landscape');
-                    try { hw?.screen?.orientation?.unlock?.(); } catch {}
+                if (active && isMobileDevice && vh > 0) {
+                    stageEl.style.setProperty('--gal-mobile-vh', `${Math.round(vh)}px`);
+                } else {
+                    stageEl.style.removeProperty('--gal-mobile-vh');
                 }
             } catch {}
         }
@@ -7381,6 +7466,7 @@ html[data-gal-theme="dark"] textarea::placeholder {
         getHostWin()?.addEventListener?.('storage', onStorage);
         getHostWin()?.addEventListener?.('resize', onViewportResize);
         getHostWin()?.addEventListener?.('orientationchange', onViewportResize);
+        getHostWin()?.visualViewport?.addEventListener?.('resize', onViewportResize);
         getHostWin()?.addEventListener?.('douluo:genderbend-change', onGenderbendChange);
         getHostWin()?.addEventListener?.('douluo:open-user-sprite', onOpenUserSpriteEvent);
         root?.addEventListener?.('douluo:genderbend-change', onGenderbendChange);
