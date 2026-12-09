@@ -7558,6 +7558,7 @@ html[data-gal-theme="dark"] textarea::placeholder {
                 getHostWin()?.removeEventListener?.('storage', onStorage);
                 getHostWin()?.removeEventListener?.('resize', onViewportResize);
                 getHostWin()?.removeEventListener?.('orientationchange', onViewportResize);
+                getHostWin()?.visualViewport?.removeEventListener?.('resize', onViewportResize);
                 getHostWin()?.removeEventListener?.('douluo:genderbend-change', onGenderbendChange);
                 getHostWin()?.removeEventListener?.('douluo:open-user-sprite', onOpenUserSpriteEvent);
                 root?.removeEventListener?.('douluo:genderbend-change', onGenderbendChange);
