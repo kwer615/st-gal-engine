@@ -481,3 +481,162 @@ test('v1.0.2 regressions: CSS leak filter, FX tags, BG semantics, non-destructiv
     assert.equal(parsedBattleShow?.outfit, '战斗', 'positional 战斗 + 认真 must parse 战斗 as outfit and 认真 as mood');
     assert.equal(parsedBattleShow?.mood, '认真');
 });
+
+test('v1.0.6 regressions: multi-actor positioning, speaker highlight/dim & zIndex, protagonist [我] focus, and wardrobe in-place update', async () => {
+    const { parseHTML } = await import('linkedom');
+    const { createAssetsBridge } = await import('../core/assets-bridge.js');
+    const { mountGalStage } = await import('../core/stage.js');
+
+    const { window, document } = parseHTML('<!doctype html><html><head></head><body><div id="chat"></div><textarea id="send_textarea"></textarea></body></html>');
+    const prevGlobals = {
+        window: globalThis.window,
+        document: globalThis.document,
+        Image: globalThis.Image,
+        requestAnimationFrame: globalThis.requestAnimationFrame,
+        cancelAnimationFrame: globalThis.cancelAnimationFrame,
+        Event: globalThis.Event,
+        CustomEvent: globalThis.CustomEvent,
+        localStorage: globalThis.localStorage,
+    };
+    class MockImage {
+        set src(v) {
+            this._src = v;
+            this.complete = true;
+            this.naturalWidth = 800;
+            if (typeof this.onload === 'function') this.onload();
+        }
+        get src() { return this._src || ''; }
+        decode() { return Promise.resolve(); }
+    }
+    const storeMap = new Map();
+    const mockLs = {
+        getItem: (k) => (storeMap.has(k) ? storeMap.get(k) : null),
+        setItem: (k, v) => storeMap.set(k, String(v)),
+        removeItem: (k) => storeMap.delete(k),
+    };
+    Object.assign(globalThis, {
+        window,
+        document,
+        Image: MockImage,
+        requestAnimationFrame: (cb) => setTimeout(() => cb(Date.now()), 0),
+        cancelAnimationFrame: (id) => clearTimeout(id),
+        Event: window.Event,
+        CustomEvent: window.CustomEvent || window.Event,
+        localStorage: mockLs,
+    });
+    try { Object.defineProperty(window, 'navigator', { value: { userAgent: 'linkedom' }, configurable: true }); } catch {}
+    window.localStorage = mockLs;
+    window.Image = MockImage;
+    window.requestAnimationFrame = globalThis.requestAnimationFrame;
+    window.cancelAnimationFrame = globalThis.cancelAnimationFrame;
+    window.SillyTavern = { getContext: () => ({ name1: '林渊', chat: [] }) };
+    window.parent = window;
+    window.top = window;
+
+    try {
+        const matcher = new AssetMatcher(catalog);
+        const directorState = new GalStageState(matcher, { era: 'D3', protagonistNames: ['林渊'], showProtagonistSprite: false });
+        const assetsBridge = createAssetsBridge({ matcher, state: directorState });
+        window.DouluoGalAssets = assetsBridge;
+
+        const runtimeState = {
+            era: 'D3',
+            player: { name: '林渊', level: 30 },
+            relationships: [
+                { name: '古月', present: true },
+                { name: '唐舞麟', present: true },
+                { name: '谢邂', present: true },
+            ],
+        };
+
+        const stageInst = mountGalStage(
+            { getState: () => runtimeState },
+            { autoOpen: true, assetsBridge, directorState, matcher }
+        );
+        const rootEl = document.getElementById('douluo-gal-stage-root');
+
+        // 1) 非导演模式下：首拍仅 1 人在场且后续拍才出现第 2/3 人时，首拍独角必须居中 (50%)，不被后续角色挤到边缘；
+        //    且隐藏主角开口说话时，在场 NPC 绝不被错误压暗！
+        const nonDirTurn = [
+            '【古月】{“先听我说。”}',
+            '【林渊】{“好，我在听。”}',
+            '【唐舞麟】{“我也到了！”}',
+        ].join('\n\n');
+        stageInst.loadMessage(nonDirTurn, true, '1:0:nondir', { streaming: false });
+        const gySolo = rootEl.querySelector('.dl-gal-actor[data-actor="古月"]');
+        assert.ok(gySolo, 'beat 0 renders 古月');
+        assert.equal(gySolo.style.getPropertyValue('--gal-left'), '50%', 'solo actor on beat 0 must stay centered at 50%');
+
+        while (stageInst.getState().beatIndex < 1) stageInst.nextBeat(); // beat 1: 隐藏主角 林渊 发言，场上只有 古月
+        const gyOnHiddenProtag = rootEl.querySelector('.dl-gal-actor[data-actor="古月"]');
+        assert.equal(gyOnHiddenProtag.classList.contains('is-dimmed'), false, 'hidden protagonist speaking must NOT dim visible NPC');
+
+        // 2) 导演模式下：3 人同屏站位对称 (17%/50%/83%) + 说话人亮起并置顶 (zIndex=30)，未说话人变暗 (is-dimmed, zIndex=10)
+        const dir3Turn = [
+            '[背景: 东海学院操场, 日间]',
+            '[登场: 古月, 左, 校服, 平静]',
+            '[登场: 唐舞麟, 中, 校服, 认真]',
+            '[登场: 谢邂, 右, 校服, 开心]',
+            '【唐舞麟】{“大家准备好了吗？”}',
+            '【古月】{“随时可以开始。”}',
+        ].join('\n');
+        directorState.replayTranscript([{ isUser: false, name: 'AI', text: dir3Turn }]);
+        stageInst.loadMessage(dir3Turn, true, '2:0:dir3', { streaming: false });
+
+        const gy3 = rootEl.querySelector('.dl-gal-actor[data-actor="古月"]');
+        const twl3 = rootEl.querySelector('.dl-gal-actor[data-actor="唐舞麟"]');
+        const xx3 = rootEl.querySelector('.dl-gal-actor[data-actor="谢邂"]');
+        assert.equal(gy3.style.getPropertyValue('--gal-left'), '17%');
+        assert.equal(twl3.style.getPropertyValue('--gal-left'), '50%');
+        assert.equal(xx3.style.getPropertyValue('--gal-left'), '83%');
+        assert.equal(twl3.classList.contains('is-active'), true, 'speaking 唐舞麟 is active');
+        assert.equal(twl3.style.zIndex, '30', 'speaking 唐舞麟 is on top z-index 30');
+        assert.equal(gy3.classList.contains('is-dimmed'), true, 'silent 古月 is dimmed');
+        assert.equal(gy3.style.zIndex, '10', 'silent 古月 z-index is 10');
+        assert.equal(xx3.classList.contains('is-dimmed'), true, 'silent 谢邂 is dimmed');
+
+        // 切换到下一拍：古月发言，古月立即变亮且置顶 (30)，唐舞麟变暗 (10)
+        while (stageInst.getState().beatIndex < 1) stageInst.nextBeat();
+        assert.equal(gy3.classList.contains('is-active'), true, 'now-speaking 古月 becomes active');
+        assert.equal(gy3.style.zIndex, '30', 'now-speaking 古月 moves to top z-index 30');
+        assert.equal(twl3.classList.contains('is-dimmed'), true, 'previous speaker 唐舞麟 dims');
+        assert.equal(twl3.style.zIndex, '10', 'previous speaker 唐舞麟 drops to z-index 10');
+
+        // 3) 衣橱就地换装：点击衣橱服装按钮只更新目标角色，不清空场上其他角色
+        rootEl.querySelector('[data-gal-wardrobe]')?.click();
+        const outfitBtn = rootEl.querySelector('[data-w-char="古月"][data-w-outfit]');
+        assert.ok(outfitBtn, 'wardrobe drawer lists 古月 outfit button');
+        outfitBtn.click();
+        const remainingActors = Array.from(rootEl.querySelectorAll('.dl-gal-actor:not(.is-exiting)')).map((n) => n.dataset.actor);
+        assert.ok(remainingActors.includes('古月') && remainingActors.includes('唐舞麟') && remainingActors.includes('谢邂'),
+            `wardrobe click must keep all actors on stage, got ${remainingActors.join(',')}`);
+
+        // 4) 开启主角立绘后，2 人同屏（即使槽位为 left+center）也保持 26%/74% 对称，且主角用【我】说话时准确高亮置顶
+        directorState.updateSettings({ showProtagonistSprite: true });
+        stageInst.setUserSpriteConfig({
+            enabled: true,
+            mode: 'custom',
+            customSprites: { neutral: 'https://example.com/protag.png' },
+        });
+        const dirProtagTurn = [
+            '[清场]',
+            '[登场: 林渊, 左, 校服, 平静]',
+            '[登场: 古月, 中, 校服, 微笑]',
+            '【我】{“走吧，去训练场。”}',
+        ].join('\n');
+        directorState.replayTranscript([{ isUser: false, name: 'AI', text: dirProtagTurn }]);
+        stageInst.loadMessage(dirProtagTurn, true, '3:0:protag', { streaming: false });
+        const pNode = rootEl.querySelector('.dl-gal-actor[data-actor="林渊"]');
+        const gyNode2 = rootEl.querySelector('.dl-gal-actor[data-actor="古月"]');
+        assert.ok(pNode && gyNode2, 'both protagonist and 古月 rendered');
+        assert.equal(pNode.style.getPropertyValue('--gal-left'), '26%', '2-actor left+center renders symmetrically at 26%');
+        assert.equal(gyNode2.style.getPropertyValue('--gal-left'), '74%', '2-actor left+center renders symmetrically at 74%');
+        assert.equal(pNode.classList.contains('is-active'), true, 'protagonist speaking via 【我】 lights up protagonist slot');
+        assert.equal(pNode.style.zIndex, '30');
+        assert.equal(gyNode2.classList.contains('is-dimmed'), true);
+
+        stageInst.destroy();
+    } finally {
+        Object.assign(globalThis, prevGlobals);
+    }
+});

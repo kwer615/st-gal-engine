@@ -4458,43 +4458,82 @@ html[data-gal-theme="dark"] textarea::placeholder {
             );
         }
 
-        function getDirectorResolvedActors(activeSpeaker, beatDirSnap = null) {
+        function getDirectorResolvedActors(activeSpeaker, beatDirSnap = null, activeIsUser = false) {
             const dState = options?.directorState;
             const dMatcher = options?.matcher;
             if (!beatDirSnap && !dState) return [];
             const snap = beatDirSnap || dState.getSnapshot();
             const era = snap.era || dState?.era || 'D1';
-            const orderKeys = ['left', 'center', 'right'].filter((k) => snap.slots?.[k]?.match?.matched && snap.slots[k].match.urls?.length);
-            if (orderKeys.length === 0) return [];
-            const totalSeats = orderKeys.length;
-            const framings = orderKeys.map((k) => snap.slots[k].match.entry?.framing || '半身');
+            const liveState = getState(api);
+            const resolvedSlotItems = [];
+            for (const slotKey of ['left', 'center', 'right']) {
+                const s = snap.slots?.[slotKey];
+                if (!s) continue;
+                const charName = s.character || s.match?.canonicalName || s.match?.character || slotKey;
+                const isProtagActor = Boolean(s.isProtagonist || dState?.isProtagonist?.(charName));
+                let customProtagSp = null;
+                if (isProtagActor) {
+                    customProtagSp = resolveStageActorSprite(charName, true, {
+                        era,
+                        state: liveState,
+                        mood: s.mood || '',
+                        ageStage: s.stage || '',
+                        outfit: s.outfit || '',
+                        framing: s.framing || '',
+                    }, liveState);
+                }
+                if (customProtagSp && customProtagSp.url) {
+                    resolvedSlotItems.push({ slotKey, s, customSp: customProtagSp, isProtagActor });
+                } else if (!isProtagActor && s.match?.matched && s.match.urls?.length) {
+                    resolvedSlotItems.push({ slotKey, s, customSp: null, isProtagActor: false });
+                } else if (isProtagActor && !dState?.settings?.showProtagonistSprite) {
+                    continue;
+                } else if (isProtagActor && s.match?.matched && s.match.urls?.length && getMergedUserSpriteConfig()?.enabled) {
+                    resolvedSlotItems.push({ slotKey, s, customSp: null, isProtagActor: true });
+                }
+            }
+            if (resolvedSlotItems.length === 0) return [];
+            const totalSeats = resolvedSlotItems.length;
+            const framings = resolvedSlotItems.map(({ s, customSp }) => customSp?.framing || s.match?.entry?.framing || s.framing || '半身');
             const computedSlots = computeSlotLayout(totalSeats, framings);
             const spNorm = String(activeSpeaker || '').trim();
             const spPool = spNorm && dMatcher?.resolveCharacterPool ? dMatcher.resolveCharacterPool(spNorm, era) : null;
             const spCanon = spPool?.record?.name || spNorm;
+            const spIsUserVoice = Boolean(
+                activeIsUser
+                || spNorm === '我'
+                || spNorm === '你'
+                || spNorm === '主角'
+                || (spNorm && dState?.isProtagonist?.(spNorm))
+            );
             const focusRaw = String(snap.focusCharacter || '').trim();
             const focusPool = focusRaw && dMatcher?.resolveCharacterPool ? dMatcher.resolveCharacterPool(focusRaw, era) : null;
             const focusCanon = focusPool?.record?.name || focusRaw;
 
-            const mapped = orderKeys.map((slotKey, idx) => {
-                const s = snap.slots[slotKey];
-                const m = s.match;
-                const charName = s.character || m.canonicalName || m.character || slotKey;
-                const canonName = m.canonicalName || m.character || charName;
+            const mapped = resolvedSlotItems.map(({ slotKey, s, customSp, isProtagActor }, idx) => {
+                const m = s.match || {};
+                const charName = s.character || customSp?.canonicalName || m.canonicalName || m.character || slotKey;
+                const canonName = customSp?.canonicalName || m.canonicalName || m.character || charName;
                 const isSpeaking = Boolean(
-                    spNorm && (
+                    (isProtagActor && spIsUserVoice)
+                    || (spNorm && (
                         spNorm === charName
                         || spNorm === canonName
                         || (spCanon && (spCanon === charName || spCanon === canonName))
-                    )
+                    ))
                 );
                 const slotPos = computedSlots[idx] || computedSlots[0];
-                // Preserve clean symmetrical spacing for 1/2/3 actors without overlap
-                const forcedLeft = totalSeats === 1
-                    ? 50
-                    : totalSeats === 2
-                        ? (slotKey === 'left' ? 26 : slotKey === 'right' ? 74 : slotPos.left)
-                        : (slotKey === 'left' ? 17 : slotKey === 'center' ? 50 : 83);
+                const spriteObj = customSp ? customSp : {
+                    url: m.urls[0],
+                    fallbacks: m.urls.slice(1),
+                    framing: m.entry?.framing || s.framing || '半身',
+                    period: m.entry?.period || s.outfit || '',
+                    desc: m.entry?.desc || '',
+                    slug: m.entry?.file || charName,
+                    canonicalName: canonName,
+                    autoMirror: Boolean(m.autoMirror),
+                    entry: m.entry,
+                };
                 return {
                     name: charName,
                     canonicalName: canonName,
@@ -4503,22 +4542,12 @@ html[data-gal-theme="dark"] textarea::placeholder {
                     isSpeaking,
                     isNarFocus: Boolean(focusCanon && (focusCanon === charName || focusCanon === canonName)),
                     isFocused: false,
-                    lockedPeriod: m.entry?.period || '',
-                    lockedFraming: m.entry?.framing || '半身',
+                    lockedPeriod: spriteObj.period || '',
+                    lockedFraming: spriteObj.framing || '半身',
                     moodHint: s.mood || '平静',
                     gbFp: '',
-                    slot: Object.assign({}, slotPos, { left: forcedLeft }),
-                    sprite: {
-                        url: m.urls[0],
-                        fallbacks: m.urls.slice(1),
-                        framing: m.entry?.framing || '半身',
-                        period: m.entry?.period || '',
-                        desc: m.entry?.desc || '',
-                        slug: m.entry?.file || charName,
-                        canonicalName: canonName,
-                        autoMirror: Boolean(m.autoMirror),
-                        entry: m.entry,
-                    },
+                    slot: Object.assign({}, slotPos),
+                    sprite: spriteObj,
                 };
             });
 
@@ -4993,7 +5022,7 @@ html[data-gal-theme="dark"] textarea::placeholder {
 
             // 导演指令严格优先（按拍时间轴）：本拍仅显示截至本拍生效的 [登场]/[表情]/[换装]/[退场]/[清场]，绝不提前剧透后续拍的角色！
             if (hasActiveDirectorStage(beatDirSnap)) {
-                const dirResolved = getDirectorResolvedActors(activeSpeaker, beatDirSnap);
+                const dirResolved = getDirectorResolvedActors(activeSpeaker, beatDirSnap, activeIsUser);
                 const keepNames = new Set(dirResolved.map((it) => it.name));
                 actorOrder.length = 0;
                 for (const it of dirResolved) actorOrder.push(it.name);
@@ -5138,8 +5167,8 @@ html[data-gal-theme="dark"] textarea::placeholder {
                 return;
             }
 
-            // 稳定座位分配：已登场角色锁定原座位不左右乱跳，有人离场后空出的座位可供新登场角色复用
-            const totalSeats = Math.max(actorOrder.length, Math.min(4, turnCast.length));
+            // 稳定座位分配：按当前真实在场人数计算居中对称席位（1人居50%、2人26/74%、3人17/50/83%），不因后续待登场角色把单人挤向边缘
+            const totalSeats = Math.max(1, Math.min(4, actorOrder.length));
             const usedSeats = new Set();
             for (const nm of actorOrder) {
                 const prevSeat = actorSeatMap.get(nm);
@@ -5374,7 +5403,8 @@ html[data-gal-theme="dark"] textarea::placeholder {
                 rec.el.style.setProperty('--gal-bottom', `${slot.bottomVh}vh`);
                 rec.el.style.setProperty('--gal-height', slot.heightCss);
 
-                const shouldDim = Boolean(focusActor) && !item.isFocused;
+                const anyFocused = resolvedList.length > 1 && resolvedList.some((it) => it.isFocused);
+                const shouldDim = anyFocused && !item.isFocused;
                 rec.el.classList.toggle('is-active', Boolean(item.isFocused));
                 rec.el.classList.toggle('is-dimmed', Boolean(shouldDim));
                 rec.el.classList.toggle('is-mirrored', Boolean(item.sprite?.autoMirror));

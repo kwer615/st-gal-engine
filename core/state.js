@@ -491,20 +491,33 @@ export class GalStageState {
             allowNpcFallback: this.settings.allowNpcFallback,
         });
 
-        if (!match.matched) {
+        if (!match.matched && !isProtag) {
             this.diagnostics.push(match.reason);
             return;
         }
 
+        const effName = match.matched ? match.character : (canon || cmd.character);
+        const effMatch = match.matched ? match : {
+            matched: false,
+            character: effName,
+            canonicalName: effName,
+            urls: [],
+            entry: {
+                framing: cmd.framing || '半身',
+                period: w.outfit || cmd.outfit || '',
+                desc: '',
+            },
+        };
+
         const actor = {
-            character: match.character,
+            character: effName,
             slot: desiredSlot,
             mood: cmd.mood || '',
             outfit: w.outfit || cmd.outfit || '',
             stage: w.stage || cmd.stage || '',
-            framing: cmd.framing || match.entry.framing || '半身',
+            framing: cmd.framing || effMatch.entry?.framing || '半身',
             isProtagonist: isProtag,
-            match,
+            match: effMatch,
         };
 
         if (isProtag && !this.settings.showProtagonistSprite) {

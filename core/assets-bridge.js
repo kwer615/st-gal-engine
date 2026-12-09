@@ -44,9 +44,32 @@ function mapStageMoodToCanonical(mood) {
     return map[m] || String(mood || '');
 }
 
+function parseChineseOrArabicAge(raw) {
+    const s = String(raw || '');
+    const mNum = s.match(/(\d{1,3})\s*岁/);
+    if (mNum) return Number(mNum[1]);
+    const mZh = s.match(/([一二三四五六七八九十两]{1,3})\s*岁/);
+    if (mZh) {
+        const map = { '一': 1, '二': 2, '两': 2, '三': 3, '四': 4, '五': 5, '六': 6, '七': 7, '八': 8, '九': 9, '十': 10 };
+        const w = mZh[1];
+        if (w.length === 1) return map[w] || 0;
+        if (w.startsWith('十') && w.length === 2) return 10 + (map[w[1]] || 0);
+        if (w.endsWith('十') && w.length === 2) return (map[w[0]] || 1) * 10;
+        if (w.length === 3 && w[1] === '十') return (map[w[0]] || 1) * 10 + (map[w[2]] || 0);
+    }
+    return 0;
+}
+
 function mapAgeHintToStage(ageHint) {
     const a = String(ageHint || '').trim();
     if (!a) return '';
+    const ageNum = parseChineseOrArabicAge(a);
+    if (ageNum > 0) {
+        if (ageNum <= 11) return '幼年';
+        if (ageNum <= 18) return '少年';
+        if (ageNum <= 35) return '青年';
+        return '成年';
+    }
     if (/child|幼|童/.test(a)) return '幼年';
     if (/teen|少年|少女|初/.test(a)) return '少年';
     if (/youth|青年|中/.test(a)) return '青年';
@@ -122,6 +145,11 @@ export function createAssetsBridge({ matcher, state, registry }) {
             stage,
             mood,
             slot,
+            text: opts.text || '',
+            title: opts.title || '',
+            preferredPeriod: ward?.outfit ? '' : (opts.preferredPeriod || opts.lockedPeriod || ''),
+            framing: ward?.outfit ? '' : (opts.preferredFraming || opts.framing || ''),
+            preferredSlug: ward?.outfit ? '' : (opts.preferredSlug || ''),
             artStyle: ward?.artStyle || state?.settings?.artStyle || 'auto',
             exactFile,
             allowNpcFallback: false, // Strict zero blind guessing

@@ -83,6 +83,56 @@ function cleanCharName(raw) {
         .replace(/\s+/g, '');
 }
 
+function extractAgeNumFromText(text) {
+    const s = String(text || '');
+    const mNum = s.match(/(\d{1,3})\s*岁/);
+    if (mNum) return Number(mNum[1]);
+    const mZh = s.match(/([一二三四五六七八九十两]{1,3})\s*岁/);
+    if (mZh) {
+        const map = { '一': 1, '二': 2, '两': 2, '三': 3, '四': 4, '五': 5, '六': 6, '七': 7, '八': 8, '九': 9, '十': 10 };
+        const w = mZh[1];
+        if (w.length === 1) return map[w] || 0;
+        if (w.startsWith('十') && w.length === 2) return 10 + (map[w[1]] || 0);
+        if (w.endsWith('十') && w.length === 2) return (map[w[0]] || 1) * 10;
+        if (w.length === 3 && w[1] === '十') return (map[w[0]] || 1) * 10 + (map[w[2]] || 0);
+    }
+    return 0;
+}
+
+const FLASHBACK_PERIOD_RE = /早年|年轻时|昔年|少女期|少年期|童年|幼年|前尘|往昔/;
+const PRESENT_ELDER_PERIOD_RE = /教皇|宗主|院长|阁主|长老|大祭司|大供奉|极限斗罗|冕下|供奉|塔主|副阁主|巅峰|成熟/;
+const EVENT_ONLY_PERIOD_RE = /大典|婚服|新娘|庆典|中秋|七夕|春节|端午|花灯|泳装|比基尼|浴池|泡汤|温泉|睡衣|睡裙|晚礼|宴会|舞会/;
+const GOD_PERIOD_RE = /成神|神装|神王|神位|海神|修罗神|天使神|罗刹神|龙神|情绪之神|蝶神|百级/;
+const CHILD_PERIOD_RE = /幼年|童年|孩童|年幼|萝莉|正太/;
+const TEEN_SCHOOL_RE = /少年|少女|学园|校服|学院|外院|内院|零班|史莱克|诺丁|天斗|武魂殿学院|七怪/;
+const ADULT_GROWTH_RE = /青年|成年|蓝银皇|神装|海神|杀戮|婚后|成年期|成神|封号|极限斗罗|后期|长老|宗主|教皇|院长|阁主|塔主/;
+const FEMALE_VARIANT_RE = /[（(]女[)）]|女体|娘化/;
+
+const NICHE_SCENE_RULES = [
+    { queryRe: /海神缘|相亲/, bgRe: /海神缘|相亲大会/, penalty: -95 },
+    { queryRe: /浴池|澡堂|沐浴|洗澡|泡澡|温泉|汤池/, bgRe: /浴池|澡堂|沐浴|温泉|汤池/, penalty: -95 },
+    { queryRe: /洗漱|盥洗|厕所|卫生间|洗手间/, bgRe: /洗漱|盥洗|厕所/, penalty: -95 },
+    { queryRe: /水井|打水|晒衣|晾衣|杂役/, bgRe: /水井|晾衣|晒衣/, penalty: -75 },
+    { queryRe: /地牢|禁闭|审讯|牢房|储藏库/, bgRe: /机密储藏库|地牢|禁闭/, penalty: -75 },
+    { queryRe: /帅帐|军营|军帐|营房|战壕|哨所/, bgRe: /帅帐|军营|营房|战壕/, penalty: -65 },
+    { queryRe: /食堂|饭堂|餐厅|用餐|吃饭|早餐|午餐|晚餐/, bgRe: /大食堂|食堂/, penalty: -55 },
+];
+
+const BG_SYNONYM_BOOSTS = [
+    { q: /白虎公爵府.*外院|公爵府外院/, b: /白虎公爵府.*外院/, bonus: 95 },
+    { q: /白虎公爵府/, b: /白虎公爵府/, bonus: 55 },
+    { q: /海神阁/, b: /海神阁/, bonus: 115 },
+    { q: /海神湖畔|海神湖(?!.*海神缘|.*相亲)/, b: /海神湖.*(?:垂柳|步道|碧波|栈道|远景)/, bonus: 95 },
+    { q: /诺丁.*学院|诺丁初级/, b: /诺丁学院/, bonus: 80 },
+    { q: /七舍/, b: /七舍/, bonus: 90 },
+    { q: /生命之湖/, b: /生命之湖/, bonus: 95 },
+    { q: /明德堂/, b: /明德堂/, bonus: 95 },
+    { q: /东海学院/, b: /东海学院/, bonus: 75 },
+    { q: /龙谷/, b: /龙谷/, bonus: 90 },
+    { q: /宿舍/, b: /宿舍/, bonus: 95 },
+    { q: /食堂|餐厅|饭堂/, b: /食堂|餐厅/, bonus: 65 },
+];
+
 export class AssetMatcher {
     constructor(catalog, options = {}) {
         this.customBaseUrl = String(options.customBaseUrl || '').trim();
@@ -248,9 +298,40 @@ export class AssetMatcher {
         const canonMood = normalizeMood(rawMood);
         const prefStyle = query.artStyle || 'auto';
         const prefFraming = query.framing || '';
+        const prefPeriod = String(query.preferredPeriod || '').trim();
+        const prefSlug = String(query.preferredSlug || '').trim();
         const slot = query.slot || 'center';
         const hasScopeHint = preferredScope && preferredScope.toLowerCase() !== 'auto';
         const scopeHintLower = preferredScope.toLowerCase();
+        const fullCtxText = `${query.text || ''} ${rawStage} ${rawOutfit} ${query.title || ''}`.trim();
+
+        const hasElderPeriod = entries.some((e) => PRESENT_ELDER_PERIOD_RE.test(String(e.period || '')));
+        const hasFlashbackPeriod = entries.some((e) => FLASHBACK_PERIOD_RE.test(String(e.period || '')));
+        const wantsFlashback = /回忆|当年|早年|年轻时|昔日|昔年|往昔|初恋|少女期/.test(fullCtxText);
+        const ageNum = extractAgeNumFromText(rawStage || query.text || '');
+        const wantsChild = rawStage === '幼年'
+            || CHILD_PERIOD_RE.test(fullCtxText)
+            || (ageNum >= 1 && ageNum <= 11);
+        const wantsTeen = !wantsChild && (
+            rawStage === '少年'
+            || /少年|少女|初入学院|初级学院/.test(fullCtxText)
+            || (ageNum >= 12 && ageNum <= 18)
+        );
+        const wantsAdult = !wantsChild && !wantsTeen && (
+            rawStage === '青年' || rawStage === '成年' || rawStage === '巅峰'
+            || /青年|成年|成熟|杀戮之都|海神岛|海神阁|成神|神王|极限斗罗/.test(fullCtxText)
+            || (ageNum >= 19)
+        );
+        const wantsEventPeriod = EVENT_ONLY_PERIOD_RE.test(fullCtxText);
+        const wantsGodPeriod = GOD_PERIOD_RE.test(fullCtxText);
+        const wantsSwim = /泳装|比基尼|沙滩|海滩|戏水|游泳|浴/.test(fullCtxText);
+        const wantsSleep = /睡衣|睡裙|寝衣|就寝|睡觉|入睡|床上|被窝|晨起/.test(fullCtxText);
+        const wantsDark = /黑化|堕落|邪魂师|圣灵教|魔皇|深渊|罗刹/.test(fullCtxText);
+        const wantsMilitary = /军装|军服|血神军团|军营|前线|统帅|元帅|将军/.test(fullCtxText);
+        const wantsFormalGown = /礼服|礼裙|晚礼|盛装|宴会|舞会|晚宴/.test(fullCtxText);
+        const wantFem = Boolean(query.genderbend) || FEMALE_VARIANT_RE.test(`${query.character || ''} ${fullCtxText}`);
+        const hasNonFullBody = entries.some((e) => e.framing && e.framing !== '全身');
+        const isNeutralMood = !rawMood || rawMood === '平静' || rawMood === '默认' || rawMood === 'neutral';
 
         let best = entries[0];
         let bestScore = -Infinity;
@@ -259,6 +340,9 @@ export class AssetMatcher {
         for (const entry of entries) {
             let score = 0;
             const reasons = [];
+            const periodStr = String(entry.period || '');
+            const descStr = String(entry.desc || '');
+            const periodAndDesc = `${periodStr} ${descStr}`;
 
             // 0) Soft scope preference (only a gentle tie-breaker for multi-era characters; never blocks cross-era!)
             if (hasScopeHint && String(entry._scope || '').toLowerCase() === scopeHintLower) {
@@ -266,9 +350,16 @@ export class AssetMatcher {
                 reasons.push(`分组优先:${entry._scope}`);
             }
 
+            // 0.5) Genderbend variant safety
+            if (!wantFem && FEMALE_VARIANT_RE.test(periodAndDesc)) {
+                score -= 200;
+            } else if (wantFem && FEMALE_VARIANT_RE.test(periodAndDesc)) {
+                score += 120;
+            }
+
             // 1) Outfit / Period match (highest priority so [换装] works even across eras!)
             if (rawOutfit) {
-                if (entry.period.includes(rawOutfit) || entry.desc.includes(rawOutfit)) {
+                if (periodStr.includes(rawOutfit) || descStr.includes(rawOutfit)) {
                     score += 130;
                     reasons.push(`细分页命中:${rawOutfit}`);
                 } else if (canonOutfit && entry.outfits.includes(canonOutfit)) {
@@ -279,29 +370,63 @@ export class AssetMatcher {
                 }
             } else {
                 // 未指定换装时，优先常服/默认日常装扮，避免误抽泳装/婚纱/黑化/战损等极端特殊差分
-                if (entry.outfits.includes('常服') || /常服|日常|默认|校服/.test(entry.period + entry.desc)) {
+                if (entry.outfits.includes('常服') || /常服|日常|默认|校服/.test(periodAndDesc)) {
                     score += 18;
                 }
-                if (/泳装|比基尼|婚纱|新娘|战损|重伤|黑化|堕落|睡衣|浴巾|内衣/.test(entry.period + entry.desc)) {
-                    score -= 28;
+                if (/泳装|比基尼|婚纱|新娘|战损|重伤|黑化|堕落|睡衣|浴巾|内衣/.test(periodAndDesc)) {
+                    score -= 35;
+                }
+                if (prefPeriod) {
+                    if (periodStr === prefPeriod) {
+                        score += 85;
+                        reasons.push(`延续时期:${prefPeriod}`);
+                    } else if (periodStr && periodStr !== '表情差分') {
+                        score -= 65;
+                    }
                 }
             }
 
-            // 2) Age / Growth stage match
+            // 1.5) Elder vs Flashback & Event/Special Costume Guardrails
+            if (hasElderPeriod && hasFlashbackPeriod && !wantsFlashback) {
+                if (FLASHBACK_PERIOD_RE.test(periodStr)) score -= 110;
+                else if (PRESENT_ELDER_PERIOD_RE.test(periodStr)) score += 65;
+            }
+            if (!wantsEventPeriod && EVENT_ONLY_PERIOD_RE.test(periodStr)) score -= 90;
+            if (!wantsGodPeriod && GOD_PERIOD_RE.test(periodStr)) score -= 75;
+            if (!wantsSwim && /泳装|比基尼/.test(periodAndDesc)) score -= 90;
+            if (!wantsSleep && /睡衣|睡裙|寝衣/.test(periodAndDesc)) score -= 85;
+            if (!wantsDark && /黑化|堕落|圣灵教/.test(periodAndDesc)) score -= 75;
+            if (!wantsMilitary && /血神军团|军装期/.test(periodStr)) score -= 65;
+            if (!wantsFormalGown && /晚礼服|婚纱|礼服期/.test(periodStr)) score -= 60;
+
+            // 2) Age / Growth stage match (handles explicit stages, numeric ages, and non-child guard)
             if (rawStage) {
                 if (entry.ageStage === rawStage) {
                     score += 75;
                     reasons.push(`阶段:${rawStage}`);
-                } else if (entry.period.includes(rawStage)) {
+                } else if (periodStr.includes(rawStage)) {
                     score += 85;
                     reasons.push(`时期:${rawStage}`);
                 } else {
                     score -= 20;
                 }
-            } else {
+            }
+            if (wantsChild) {
+                if (entry.ageStage === '幼年' || CHILD_PERIOD_RE.test(periodAndDesc)) score += 95;
+                else if (ADULT_GROWTH_RE.test(periodAndDesc)) score -= 95;
+                else if (TEEN_SCHOOL_RE.test(periodAndDesc)) score -= 30;
+            } else if (wantsTeen) {
+                if (entry.ageStage === '少年' || TEEN_SCHOOL_RE.test(periodAndDesc)) score += 65;
+                if (entry.ageStage === '幼年' || CHILD_PERIOD_RE.test(periodAndDesc)) score -= 75;
+                if (entry.ageStage === '成年' || /神装|神王|婚后|极限斗罗/.test(periodStr)) score -= 55;
+            } else if (wantsAdult) {
+                if (entry.ageStage === '青年' || entry.ageStage === '成年' || /青年|成年|蓝银皇|杀戮之都|内院|神装|成熟/.test(periodAndDesc)) score += 65;
+                if (entry.ageStage === '幼年' || CHILD_PERIOD_RE.test(periodAndDesc)) score -= 95;
+                if (entry.ageStage === '少年' && /幼|小学|初入|六岁|诺丁/.test(periodAndDesc)) score -= 45;
+            } else if (!rawStage) {
                 // 未指定幼年/童年阶段时，避免默认错抽成幼年版立绘
-                if (entry.ageStage === '幼年' || /幼年|童年|孩童|年幼/.test(entry.period + entry.desc)) {
-                    score -= 22;
+                if (entry.ageStage === '幼年' || CHILD_PERIOD_RE.test(periodAndDesc)) {
+                    score -= 40;
                 } else if (entry.ageStage === '青年' || entry.ageStage === '成年' || entry.ageStage === '少年') {
                     score += 8;
                 }
@@ -309,7 +434,7 @@ export class AssetMatcher {
 
             // 3) Mood / Expression match
             if (rawMood) {
-                if (entry.desc.includes(rawMood)) {
+                if (descStr.includes(rawMood)) {
                     score += 70;
                     reasons.push(`神情直命中:${rawMood}`);
                 } else if (canonMood && entry.moods.includes(canonMood)) {
@@ -318,6 +443,9 @@ export class AssetMatcher {
                 }
             } else if (entry.moods.includes('微笑') || entry.moods.includes('平静')) {
                 score += 10;
+            }
+            if (prefSlug && entry.file === prefSlug && isNeutralMood && !rawOutfit) {
+                score += 18;
             }
 
             // 4) Art style preference
@@ -341,7 +469,7 @@ export class AssetMatcher {
             } else {
                 if (entry.framing === '半身') score += 8;
                 else if (entry.framing === '七分身') score += 6;
-                else if (entry.framing === '全身') score += 1;
+                else if (entry.framing === '全身') score += hasNonFullBody ? -45 : 1;
             }
 
             // 6) Slot-aware facing preference
@@ -438,6 +566,12 @@ export class AssetMatcher {
         }
 
         const tokens = tokenizeLocation(location);
+        const rawSegments = location.split(/[·•\-—_\\/\s()（）【】\[\]]+/).map((s) => s.trim()).filter(Boolean);
+        const leafSegment = rawSegments.length > 0 ? rawSegments[rawSegments.length - 1].toLowerCase() : '';
+        const macroPrefixSegs = rawSegments.length >= 2
+            ? new Set(rawSegments.slice(0, -1).map((s) => s.toLowerCase()).filter((s) => s && s !== leafSegment))
+            : new Set();
+        const queryCtxText = `${location} ${query.text || ''}`.trim();
         const queryGroups = detectBgSemanticGroups(location);
         const isModernOrSciFiQuery = /(?:现代|都市|城市|十字路口|马路|高楼|霓虹|街区|商业广场|商业街|商业大道|咖啡厅|公寓|地铁|公交|红绿灯|星际|战舰|舰桥|太空|机甲|飞船|联邦|列车|高铁)/.test(location);
         const querySpace = detectSpaceType(location);
@@ -447,13 +581,21 @@ export class AssetMatcher {
         for (const bg of candidatePool) {
             let locScore = 0;
             const bgLocLower = String(bg.location || '').toLowerCase();
-            const hay = `${bg.location} ${bg.desc} ${(bg.keywords || []).join(' ')}`.toLowerCase();
+            const bgDescStr = `${bg.location || ''} ${bg.desc || ''}`;
+            const hay = `${bgLocLower} ${String(bg.desc || '').toLowerCase()} ${(bg.keywords || []).join(' ').toLowerCase()}`;
             const locLower = location.toLowerCase();
 
             if (bg.id.toLowerCase() === locLower || bgLocLower === locLower) {
                 locScore += 240;
             } else if (bgLocLower.includes(locLower) || locLower.includes(bgLocLower)) {
                 locScore += 130;
+            }
+
+            // Hierarchical leaf landmark boost: the final segment (e.g. 海神湖畔 / 白虎公爵府外院 / 海神阁)
+            // identifies the actual room/spot, whereas macro prefix (史莱克学院 / 星罗帝国) is only context.
+            if (leafSegment && leafSegment.length >= 2) {
+                if (bgLocLower === leafSegment) locScore += 150;
+                else if (bgLocLower.includes(leafSegment) || hay.includes(leafSegment)) locScore += 95;
             }
 
             // Score tokens WITHOUT letting overlapping 2/3-char n-grams inflate a single phrase infinitely:
@@ -471,15 +613,21 @@ export class AssetMatcher {
                 }
                 if (covered) continue;
 
+                // Weight down macro-prefix tokens (e.g. 史莱克学院 / 星罗帝国) when a distinct leaf segment exists
+                const hasMultiSeg = rawSegments.length >= 2;
+                const isLeafTok = hasMultiSeg && leafSegment && (tokLow === leafSegment || leafSegment.includes(tokLow));
+                const isMacroOnly = !isLeafTok && macroPrefixSegs.size > 0 && [...macroPrefixSegs].some((m) => m.includes(tokLow));
+                const mult = isLeafTok ? 1.45 : (isMacroOnly ? 0.45 : 1.0);
+
                 const isExactKw = Array.isArray(bg.keywords) && bg.keywords.some((kw) => kw === tok);
                 if (isExactKw) {
-                    tokenBonus += 48 + Math.min(tok.length, 6) * 8;
+                    tokenBonus += Math.round((48 + Math.min(tok.length, 6) * 8) * mult);
                     matchedSpans.add(tokLow);
                 } else if (bgLocLower.includes(tokLow)) {
-                    tokenBonus += 34 + Math.min(tok.length, 6) * 6;
+                    tokenBonus += Math.round((34 + Math.min(tok.length, 6) * 6) * mult);
                     matchedSpans.add(tokLow);
                 } else if (hay.includes(tokLow)) {
-                    tokenBonus += 18 + Math.min(tok.length, 6) * 4;
+                    tokenBonus += Math.round((18 + Math.min(tok.length, 6) * 4) * mult);
                     matchedSpans.add(tokLow);
                 }
             }
@@ -487,7 +635,7 @@ export class AssetMatcher {
 
             // High-specificity landmark & terrain bonuses (prevent generic "史莱克"/"城" from beating "废墟"/"冰原"/"操场"/"湖畔")
             const specificTerms = [
-                '废墟', '冰原', '冰洋', '极北', '操场', '湖畔', '海神湖', '海神缘',
+                '废墟', '冰原', '冰洋', '极北', '操场', '湖畔', '海神湖', '海神缘', '海神阁',
                 '教室', '食堂', '图书馆', '宿舍', '卧室', '小屋', '出租屋', '小院',
                 '傲来城', '东海学院', '东海城', '红山学院', '血神军团', '魔鬼岛', '升灵台',
                 '万兽台', '龙谷', '深渊', '星斗', '明都', '传灵塔', '唐门', '星罗', '天斗', '天海',
@@ -501,9 +649,15 @@ export class AssetMatcher {
                 }
             }
 
+            for (const sb of BG_SYNONYM_BOOSTS) {
+                if (sb.q.test(location) && sb.b.test(bgDescStr)) {
+                    locScore += sb.bonus;
+                }
+            }
+
             // Semantic scene category overlap (e.g. 十字路口/城市街头 -> 商业广场/大道/街巷/夜市)
             if (queryGroups.length > 0) {
-                const bgGroups = detectBgSemanticGroups(`${bg.location} ${bg.desc}`);
+                const bgGroups = detectBgSemanticGroups(bgDescStr);
                 let shared = 0;
                 for (const g of queryGroups) {
                     if (bgGroups.includes(g)) shared++;
@@ -516,6 +670,13 @@ export class AssetMatcher {
             if (locScore <= 0) continue;
 
             let totalScore = locScore;
+
+            // Niche / event-only scene guardrails (e.g. 海神缘相亲大会 / 浴池 / 帅帐 / 大食堂 must NOT hijack normal scenes)
+            for (const rule of NICHE_SCENE_RULES) {
+                if (rule.bgRe.test(bgDescStr) && !rule.queryRe.test(queryCtxText)) {
+                    totalScore += rule.penalty;
+                }
+            }
 
             // Strong Indoor vs Outdoor coherence: never put an indoor bedroom/dorm when query asks for outdoor lakeside/street/plaza/ruins!
             const bgSpace = detectBgSpaceType(bg);
