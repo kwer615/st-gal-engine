@@ -303,19 +303,19 @@ export function createGalStageEngine() {
         const basePresets = {
             1: [{ left: 50, scale: 1.00, facingHint: 'center' }],
             2: [
-                { left: 31, scale: 0.98, facingHint: 'right' },
-                { left: 69, scale: 0.98, facingHint: 'left' },
+                { left: 26, scale: 0.94, facingHint: 'right' },
+                { left: 74, scale: 0.94, facingHint: 'left' },
             ],
             3: [
-                { left: 21, scale: 0.92, facingHint: 'right' },
-                { left: 50, scale: 0.98, facingHint: 'center' },
-                { left: 79, scale: 0.92, facingHint: 'left' },
+                { left: 17, scale: 0.86, facingHint: 'right' },
+                { left: 50, scale: 0.90, facingHint: 'center' },
+                { left: 83, scale: 0.86, facingHint: 'left' },
             ],
             4: [
-                { left: 15, scale: 0.86, facingHint: 'right' },
-                { left: 38, scale: 0.92, facingHint: 'right' },
-                { left: 62, scale: 0.92, facingHint: 'left' },
-                { left: 85, scale: 0.86, facingHint: 'left' },
+                { left: 13, scale: 0.78, facingHint: 'right' },
+                { left: 37, scale: 0.84, facingHint: 'right' },
+                { left: 63, scale: 0.84, facingHint: 'left' },
+                { left: 87, scale: 0.78, facingHint: 'left' },
             ],
         };
         const preset = basePresets[n] || basePresets[1];
@@ -1630,28 +1630,35 @@ body.dl-gal-stage-active #chat {
   left: var(--gal-left, 50%);
   bottom: var(--gal-bottom, 1.5vh);
   height: var(--gal-height, clamp(350px, 78vh, 760px));
-  width: min(46vw, 560px);
-  transform: translateX(-50%) translateY(14px) scale(0.985);
+  width: min(44vw, 520px);
+  z-index: 16;
+  transform-origin: center bottom;
+  transform: translateX(-50%) translateY(14px) scale(calc(var(--gal-scale, 1) * 0.97));
   opacity: 0;
   filter: blur(4px);
   transition: left 0.42s cubic-bezier(0.22, 1, 0.36, 1),
               opacity 0.44s cubic-bezier(0.22, 1, 0.36, 1),
-              transform 0.46s cubic-bezier(0.22, 1, 0.36, 1),
-              filter 0.38s ease;
+              transform 0.42s cubic-bezier(0.22, 1, 0.36, 1),
+              filter 0.34s ease;
 }
 #${ROOT_ID} .dl-gal-actor.is-entered {
   opacity: 1;
-  transform: translateX(-50%) translateY(0) scale(1);
+  transform: translateX(-50%) translateY(0) scale(var(--gal-scale, 1));
   filter: blur(0);
 }
 #${ROOT_ID} .dl-gal-actor.is-active {
-  z-index: 22;
+  z-index: 30;
+}
+#${ROOT_ID} .dl-gal-actor.is-entered.is-active {
+  opacity: 1;
+  transform: translateX(-50%) translateY(-4px) scale(calc(var(--gal-scale, 1) * 1.04));
 }
 #${ROOT_ID} .dl-gal-actor.is-dimmed {
   z-index: 10;
 }
 #${ROOT_ID} .dl-gal-actor.is-entered.is-dimmed {
-  opacity: 0.94;
+  opacity: 0.86;
+  transform: translateX(-50%) translateY(4px) scale(calc(var(--gal-scale, 1) * 0.94));
 }
 #${ROOT_ID} .dl-gal-actor.is-exiting {
   z-index: 8;
@@ -1661,7 +1668,7 @@ body.dl-gal-stage-active #chat {
   transition: opacity 0.34s cubic-bezier(0.4, 0, 0.2, 1),
               transform 0.36s cubic-bezier(0.4, 0, 0.2, 1),
               filter 0.32s ease;
-  transform: translateX(-50%) translateY(12px) scale(0.982) !important;
+  transform: translateX(-50%) translateY(12px) scale(calc(var(--gal-scale, 1) * 0.96)) !important;
 }
 #${ROOT_ID} .dl-gal-actor img {
   position: absolute;
@@ -1678,15 +1685,15 @@ body.dl-gal-stage-active #chat {
   pointer-events: none;
   image-rendering: auto;
   opacity: 0;
-  filter: brightness(1) saturate(1);
+  filter: brightness(0.96) saturate(1);
   transition: opacity 0.32s cubic-bezier(0.22, 1, 0.36, 1),
               filter 0.28s ease;
 }
 #${ROOT_ID} .dl-gal-actor.is-active img.is-shown {
-  filter: brightness(1.04) saturate(1.06) drop-shadow(0 8px 22px rgba(0, 0, 0, 0.28));
+  filter: brightness(1.07) saturate(1.06) drop-shadow(0 12px 26px rgba(0, 0, 0, 0.36));
 }
 #${ROOT_ID} .dl-gal-actor.is-dimmed img.is-shown {
-  filter: brightness(0.50) saturate(0.76);
+  filter: brightness(0.42) saturate(0.68) contrast(0.92);
 }
 #${ROOT_ID} .dl-gal-actor img.is-shown {
   opacity: 1;
@@ -4430,7 +4437,7 @@ html[data-gal-theme="dark"] textarea::placeholder {
         function hasActiveDirectorStage(beatDirSnap = null) {
             if (beatDirSnap) {
                 return Boolean(
-                    beatDirSnap.hasDirectorActivity
+                    beatDirSnap.hasCharacterDirectorActivity
                     || beatDirSnap.slots?.left
                     || beatDirSnap.slots?.center
                     || beatDirSnap.slots?.right
@@ -4439,8 +4446,11 @@ html[data-gal-theme="dark"] textarea::placeholder {
             }
             const dState = options?.directorState;
             if (!dState) return false;
+            const hasCharCmd = Array.isArray(dState.lastCommands) && dState.lastCommands.some((c) =>
+                c && (c.type === 'show' || c.type === 'hide' || c.type === 'clear' || c.type === 'outfit' || c.type === 'expr' || c.type === 'focus')
+            );
             return Boolean(
-                (Array.isArray(dState.lastCommands) && dState.lastCommands.length > 0)
+                hasCharCmd
                 || dState.slots?.left
                 || dState.slots?.center
                 || dState.slots?.right
@@ -4450,35 +4460,49 @@ html[data-gal-theme="dark"] textarea::placeholder {
 
         function getDirectorResolvedActors(activeSpeaker, beatDirSnap = null) {
             const dState = options?.directorState;
+            const dMatcher = options?.matcher;
             if (!beatDirSnap && !dState) return [];
             const snap = beatDirSnap || dState.getSnapshot();
+            const era = snap.era || dState?.era || 'D1';
             const orderKeys = ['left', 'center', 'right'].filter((k) => snap.slots?.[k]?.match?.matched && snap.slots[k].match.urls?.length);
             if (orderKeys.length === 0) return [];
             const totalSeats = orderKeys.length;
             const framings = orderKeys.map((k) => snap.slots[k].match.entry?.framing || '半身');
             const computedSlots = computeSlotLayout(totalSeats, framings);
             const spNorm = String(activeSpeaker || '').trim();
+            const spPool = spNorm && dMatcher?.resolveCharacterPool ? dMatcher.resolveCharacterPool(spNorm, era) : null;
+            const spCanon = spPool?.record?.name || spNorm;
+            const focusRaw = String(snap.focusCharacter || '').trim();
+            const focusPool = focusRaw && dMatcher?.resolveCharacterPool ? dMatcher.resolveCharacterPool(focusRaw, era) : null;
+            const focusCanon = focusPool?.record?.name || focusRaw;
 
-            return orderKeys.map((slotKey, idx) => {
+            const mapped = orderKeys.map((slotKey, idx) => {
                 const s = snap.slots[slotKey];
                 const m = s.match;
                 const charName = s.character || m.canonicalName || m.character || slotKey;
-                const canonName = m.canonicalName || charName;
-                const isSpeaking = Boolean(spNorm && (spNorm === charName || spNorm === canonName));
+                const canonName = m.canonicalName || m.character || charName;
+                const isSpeaking = Boolean(
+                    spNorm && (
+                        spNorm === charName
+                        || spNorm === canonName
+                        || (spCanon && (spCanon === charName || spCanon === canonName))
+                    )
+                );
                 const slotPos = computedSlots[idx] || computedSlots[0];
-                // Preserve exact director slot horizontal anchor when 3-slot explicit placement is used
+                // Preserve clean symmetrical spacing for 1/2/3 actors without overlap
                 const forcedLeft = totalSeats === 1
                     ? 50
                     : totalSeats === 2
-                        ? (slotKey === 'left' ? 31 : slotKey === 'right' ? 69 : slotPos.left)
-                        : (slotKey === 'left' ? 22 : slotKey === 'center' ? 50 : 78);
+                        ? (slotKey === 'left' ? 26 : slotKey === 'right' ? 74 : slotPos.left)
+                        : (slotKey === 'left' ? 17 : slotKey === 'center' ? 50 : 83);
                 return {
                     name: charName,
                     canonicalName: canonName,
                     slotKey,
                     castIdx: idx,
                     isSpeaking,
-                    isFocused: isSpeaking || totalSeats === 1,
+                    isNarFocus: Boolean(focusCanon && (focusCanon === charName || focusCanon === canonName)),
+                    isFocused: false,
                     lockedPeriod: m.entry?.period || '',
                     lockedFraming: m.entry?.framing || '半身',
                     moodHint: s.mood || '平静',
@@ -4497,6 +4521,19 @@ html[data-gal-theme="dark"] textarea::placeholder {
                     },
                 };
             });
+
+            const anySpeaking = mapped.some((it) => it.isSpeaking);
+            const anyNarFocus = !anySpeaking && totalSeats > 1 && mapped.some((it) => it.isNarFocus);
+            for (const it of mapped) {
+                if (anySpeaking) {
+                    it.isFocused = it.isSpeaking;
+                } else if (anyNarFocus) {
+                    it.isFocused = it.isNarFocus;
+                } else {
+                    it.isFocused = totalSeats === 1;
+                }
+            }
+            return mapped;
         }
 
         function buildTurnCast(state) {
@@ -4969,7 +5006,7 @@ html[data-gal-theme="dark"] textarea::placeholder {
                     return;
                 }
 
-                const anySpeaking = dirResolved.some((it) => it.isSpeaking);
+                const anyFocused = dirResolved.length > 1 && dirResolved.some((it) => it.isFocused);
                 dirResolved.forEach((item) => {
                     const slot = item.slot;
                     let rec = actorNodes.get(item.name);
@@ -5063,10 +5100,11 @@ html[data-gal-theme="dark"] textarea::placeholder {
                     rec.el.style.setProperty('--gal-bottom', `${slot.bottomVh}vh`);
                     rec.el.style.setProperty('--gal-height', slot.heightCss);
 
-                    const shouldDim = anySpeaking && !item.isSpeaking;
+                    const shouldDim = anyFocused && !item.isFocused;
                     rec.el.classList.toggle('is-active', Boolean(item.isFocused));
                     rec.el.classList.toggle('is-dimmed', Boolean(shouldDim));
                     rec.el.classList.toggle('is-mirrored', Boolean(item.sprite?.autoMirror));
+                    rec.el.style.zIndex = item.isFocused ? '30' : (shouldDim ? '10' : String(16 + item.castIdx));
                 });
                 return;
             }
@@ -5160,11 +5198,17 @@ html[data-gal-theme="dark"] textarea::placeholder {
                 const explicitCostumeChange = Boolean(ctxText && EXPLICIT_OUTFIT_CHANGE_RE.test(ctxText));
 
                 const spExisting = existing?.sprite || null;
-                const gbChanged = Boolean(existing && existing.lastGbFp !== activeGbFp);
-                const lockedPeriod = (explicitCostumeChange || gbChanged)
-                    ? ''
+                const dStateRef = options?.directorState;
+                const dMatcherRef = options?.matcher;
+                const canonPoolRef = dMatcherRef?.resolveCharacterPool?.(nm, era);
+                const canonNmRef = canonPoolRef?.record?.name || nm;
+                const manualWardrobe = dStateRef?.wardrobe?.get(canonNmRef) || dStateRef?.wardrobe?.get(nm) || null;
+                const wardrobeFp = manualWardrobe ? `${manualWardrobe.outfit || ''}|${manualWardrobe.stage || ''}|${manualWardrobe.exactFile || ''}|${manualWardrobe.lockedByUser ? 1 : 0}` : '';
+                const gbChanged = Boolean(existing && (existing.lastGbFp !== activeGbFp || existing.lastWardrobeFp !== wardrobeFp));
+                const lockedPeriod = (explicitCostumeChange || gbChanged || manualWardrobe?.lockedByUser)
+                    ? (manualWardrobe?.outfit || '')
                     : (existing?.lockedPeriod || savedOutfit?.period || (spExisting?.period && spExisting.period !== '表情差分' ? spExisting.period : ''));
-                const lockedFraming = (explicitCostumeChange || gbChanged)
+                const lockedFraming = (explicitCostumeChange || gbChanged || manualWardrobe?.lockedByUser)
                     ? ''
                     : (existing?.lockedFraming || savedOutfit?.framing || spExisting?.framing || '');
 
@@ -5173,7 +5217,7 @@ html[data-gal-theme="dark"] textarea::placeholder {
                 const effectiveMood = detectedMood || (isSpeaking ? 'neutral' : prevMood);
                 const eraChanged = Boolean(existing && existing.lastEra !== era);
                 const hasActionHit = Boolean(isFocused && ctxText && /抱书|执笔|扶额|捂脸|挡脸|歪头|托腮|叉腰|拢发|摇尾|拔剑|战损|掩唇|捂嘴|鼓腮|出鞘|执剑|挥锤|推镜|吐舌|释放武魂|亮出魂环|斗铠附体/.test(ctxText));
-                // 表情切换法则：角色首次登场、时代/娘化切换、换装，或当前聚焦角色情绪变化/做出标志动作时，在同套装内流畅切换差分表情！
+                // 表情切换法则：角色首次登场、时代/娘化/衣橱换装切换，或当前聚焦角色情绪变化/做出标志动作时，在同套装内流畅切换差分表情！
                 const shouldSwitchExpression = !sp
                     || eraChanged
                     || gbChanged
@@ -5189,8 +5233,9 @@ html[data-gal-theme="dark"] textarea::placeholder {
                         genderbend: isCharGb,
                         text: ctxText,
                         mood: effectiveMood,
-                        ageStage,
-                        outfit: relInfo?.outfit || '',
+                        ageStage: manualWardrobe?.stage || ageStage,
+                        outfit: manualWardrobe?.outfit || relInfo?.outfit || '',
+                        exactFile: manualWardrobe?.exactFile || '',
                         title: relInfo?.title || '',
                         facingHint,
                         preferredPeriod: lockedPeriod,
@@ -5222,6 +5267,7 @@ html[data-gal-theme="dark"] textarea::placeholder {
                     castIdx,
                     moodHint: shouldSwitchExpression ? effectiveMood : prevMood,
                     gbFp: activeGbFp,
+                    wardrobeFp,
                 };
             }).filter((item) => item.sprite && item.sprite.url);
 
@@ -5294,6 +5340,7 @@ html[data-gal-theme="dark"] textarea::placeholder {
                         lastMood: item.moodHint || 'neutral',
                         lastEra: era,
                         lastGbFp: item.gbFp || '',
+                        lastWardrobeFp: item.wardrobeFp || '',
                     };
                     actorNodes.set(item.name, rec);
                     recordActorSlug(item.name, item.sprite.slug);
@@ -5318,6 +5365,7 @@ html[data-gal-theme="dark"] textarea::placeholder {
                     rec.lastMood = item.moodHint || rec.lastMood || 'neutral';
                     rec.lastEra = era;
                     rec.lastGbFp = item.gbFp || '';
+                    rec.lastWardrobeFp = item.wardrobeFp || '';
                     rec.slotIndex = item.castIdx;
                 }
 
@@ -5326,10 +5374,11 @@ html[data-gal-theme="dark"] textarea::placeholder {
                 rec.el.style.setProperty('--gal-bottom', `${slot.bottomVh}vh`);
                 rec.el.style.setProperty('--gal-height', slot.heightCss);
 
-                const shouldDim = focusActor && !item.isFocused;
+                const shouldDim = Boolean(focusActor) && !item.isFocused;
                 rec.el.classList.toggle('is-active', Boolean(item.isFocused));
                 rec.el.classList.toggle('is-dimmed', Boolean(shouldDim));
                 rec.el.classList.toggle('is-mirrored', Boolean(item.sprite?.autoMirror));
+                rec.el.style.zIndex = item.isFocused ? '30' : (shouldDim ? '10' : String(16 + item.castIdx));
             });
 
             // 预加载后续 2-3 句立绘，切换零卡顿
@@ -5780,7 +5829,7 @@ html[data-gal-theme="dark"] textarea::placeholder {
             const activeNames = [...actorNodes.keys()];
             if (dState) {
                 for (const s of ['left', 'center', 'right']) {
-                    const n = dState.slots?.[s]?.name;
+                    const n = dState.slots?.[s]?.character || dState.slots?.[s]?.name;
                     if (n && !activeNames.includes(n)) activeNames.push(n);
                 }
             }
@@ -6618,37 +6667,44 @@ html[data-gal-theme="dark"] textarea::placeholder {
                 if (bgItem.dataset.bgLabel) sceneTextEl.textContent = bgItem.dataset.bgLabel;
                 return;
             }
-            // Wardrobe clicks
+            // Wardrobe clicks — update character sprite in-place without wiping all actors off stage!
+            const applyWardrobeChange = (targetChar) => {
+                const stateNow = getState(api);
+                const eraNow = options?.directorState?.era || stateNow?.era || 'D1';
+                const canonTarget = options?.matcher?.resolveCharacterPool?.(targetChar, eraNow)?.record?.name || targetChar;
+                for (const k of Array.from(sceneOutfitMap.keys())) {
+                    if (k.endsWith(`|${targetChar}`) || k.endsWith(`|${canonTarget}`)) {
+                        sceneOutfitMap.delete(k);
+                    }
+                }
+                if (beats.length > 0) {
+                    rebuildBeatDirectorTimeline(stateNow);
+                    renderBeat(beatIndex, true);
+                }
+                renderWardrobeDrawer(drawerBodyEl.querySelector('[data-gal-wardrobe-search]')?.value || '');
+            };
             const wOutfit = e.target.closest?.('[data-w-outfit]');
             if (wOutfit && options?.directorState) {
                 options.directorState.setManualWardrobe(wOutfit.dataset.wChar, { outfit: wOutfit.dataset.wOutfit, exactFile: '', lockedByUser: true });
-                clearActors(true);
-                if (beats.length > 0) { buildTurnCast(getState(api)); renderBeat(beatIndex, true); }
-                renderWardrobeDrawer(drawerBodyEl.querySelector('[data-gal-wardrobe-search]')?.value || '');
+                applyWardrobeChange(wOutfit.dataset.wChar);
                 return;
             }
             const wStage = e.target.closest?.('[data-w-stage]');
             if (wStage && options?.directorState) {
                 options.directorState.setManualWardrobe(wStage.dataset.wChar, { stage: wStage.dataset.wStage, exactFile: '', lockedByUser: true });
-                clearActors(true);
-                if (beats.length > 0) { buildTurnCast(getState(api)); renderBeat(beatIndex, true); }
-                renderWardrobeDrawer(drawerBodyEl.querySelector('[data-gal-wardrobe-search]')?.value || '');
+                applyWardrobeChange(wStage.dataset.wChar);
                 return;
             }
             const wFile = e.target.closest?.('[data-w-file]');
             if (wFile && options?.directorState) {
                 options.directorState.setManualWardrobe(wFile.dataset.wChar, { exactFile: wFile.dataset.wFile, lockedByUser: true });
-                clearActors(true);
-                if (beats.length > 0) { buildTurnCast(getState(api)); renderBeat(beatIndex, true); }
-                renderWardrobeDrawer(drawerBodyEl.querySelector('[data-gal-wardrobe-search]')?.value || '');
+                applyWardrobeChange(wFile.dataset.wChar);
                 return;
             }
             const wClear = e.target.closest?.('[data-w-clear]');
             if (wClear && options?.directorState) {
                 options.directorState.clearManualWardrobe(wClear.dataset.wClear);
-                clearActors(true);
-                if (beats.length > 0) { buildTurnCast(getState(api)); renderBeat(beatIndex, true); }
-                renderWardrobeDrawer(drawerBodyEl.querySelector('[data-gal-wardrobe-search]')?.value || '');
+                applyWardrobeChange(wClear.dataset.wClear);
                 return;
             }
             // Settings tab switch (通用与更新 <-> 主角立绘设置)

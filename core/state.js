@@ -128,6 +128,9 @@ export class GalStageState {
         sim._syncProtagonistVisibility();
 
         let hasActivity = Boolean(base?.hadActivity);
+        let hasCharActivity = Boolean(
+            sim.slots.left || sim.slots.center || sim.slots.right || sim.hiddenProtagonist
+        );
         const timeline = new Array(beats.length);
 
         for (let i = 0; i < beats.length; i++) {
@@ -140,6 +143,9 @@ export class GalStageState {
                     if (!cmd) continue;
                     if (cmd.type === 'fx') {
                         beatFx = cmd.effect || '震动';
+                    }
+                    if (cmd.type === 'show' || cmd.type === 'hide' || cmd.type === 'clear' || cmd.type === 'outfit' || cmd.type === 'expr' || cmd.type === 'focus') {
+                        hasCharActivity = true;
                     }
                     sim._executeCommand(cmd);
                 }
@@ -156,6 +162,7 @@ export class GalStageState {
                 focusCharacter: sim.focusCharacter,
                 activeSpeaker: sim.activeSpeaker,
                 hasDirectorActivity: hasActivity,
+                hasCharacterDirectorActivity: hasCharActivity,
                 fx: beatFx || beat?.fx || '',
             };
         }

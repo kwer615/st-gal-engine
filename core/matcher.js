@@ -277,6 +277,14 @@ export class AssetMatcher {
                 } else {
                     score -= 35;
                 }
+            } else {
+                // 未指定换装时，优先常服/默认日常装扮，避免误抽泳装/婚纱/黑化/战损等极端特殊差分
+                if (entry.outfits.includes('常服') || /常服|日常|默认|校服/.test(entry.period + entry.desc)) {
+                    score += 18;
+                }
+                if (/泳装|比基尼|婚纱|新娘|战损|重伤|黑化|堕落|睡衣|浴巾|内衣/.test(entry.period + entry.desc)) {
+                    score -= 28;
+                }
             }
 
             // 2) Age / Growth stage match
@@ -289,6 +297,13 @@ export class AssetMatcher {
                     reasons.push(`时期:${rawStage}`);
                 } else {
                     score -= 20;
+                }
+            } else {
+                // 未指定幼年/童年阶段时，避免默认错抽成幼年版立绘
+                if (entry.ageStage === '幼年' || /幼年|童年|孩童|年幼/.test(entry.period + entry.desc)) {
+                    score -= 22;
+                } else if (entry.ageStage === '青年' || entry.ageStage === '成年' || entry.ageStage === '少年') {
+                    score += 8;
                 }
             }
 
