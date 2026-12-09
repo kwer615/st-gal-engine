@@ -18,6 +18,7 @@ export function createGalStageEngine() {
     const ROOT_ID = 'douluo-gal-stage-root';
     const TOGGLE_BTN_ID = 'douluo-gal-mode-toggle';
     const MODE_STORAGE_KEY = 'douluo_gal_mode_v3';
+    const PROGRESS_STORAGE_KEY = 'dge_reading_progress_v1';
     const THEME_STORAGE_KEY = 'douluo_hud_theme_v28';
     const FONT_SCALE_KEY = 'douluo_hud_font_scale_v1';
     const USER_SPRITE_STORAGE_KEY = 'douluo_gal_user_sprite_v3';
@@ -3778,6 +3779,10 @@ html[data-gal-theme="dark"] textarea::placeholder {
             cancelAuto();
             beats = [];
             choices = [];
+            beatIndex = 0;
+            streamedFloorSig = '';
+            lastFloorContentSig = '';
+            lastReadBeatSig = '';
             syncChoicesVisibility();
             dialogHeadEl.classList.remove('is-empty');
             speakerEl.textContent = label;
@@ -3844,7 +3849,179 @@ html[data-gal-theme="dark"] textarea::placeholder {
         let lastMsgFingerprint = '';
         let lastFloorKey = '';
         let streamedFloorSig = '';
+        let lastFloorContentSig = '';
+        let lastReadBeatSig = '';
         let lastGoodSnapshot = null;
+
+        function computeProseDigest(text) {
+            return String(text || '')
+                .replace(/<[^>]+>/g, '')
+                .replace(/[\s\u3000\r\n\t]+/g, '')
+                .replace(/[“”"'‘’`·•…—\-—~～,，.。!！?？:：;；()（）\[\]【】《》<>]/g, '')
+                .trim();
+        }
+
+        function computeFloorContentSig(parsedBeats, rawText = '') {
+            if (Array.isArray(parsedBeats) && parsedBeats.length > 0) {
+                const parts = [];
+                for (let i = 0; i < parsedBeats.length && parts.join('').length < 64; i++) {
+                    const b = parsedBeats[i];
+                    const d = computeProseDigest(b?.text || b?.html || '');
+                    if (d) parts.push(d);
+                }
+                const joined = parts.join('').slice(0, 64);
+                if (joined) return joined;
+            }
+            const stripped = stripDirectorTags(
+                stripNonProseBlocks(String(rawText || ''), { streaming: true, keepStyleTag: false }),
+                { streaming: true }
+            );
+            return computeProseDigest(stripped).slice(0, 64);
+        }
+
+        function computeBeatSig(beat) {
+            if (!beat || typeof beat !== 'object') return '';
+            const digest = computeProseDigest(beat.text || beat.html || '').slice(0, 36);
+            return `${beat.kind || ''}|${beat.speaker || ''}|${digest}`;
+        }
+
+        function contentSigsMatch(sigA, sigB, minPrefix = 10) {
+            const a = String(sigA || '');
+            const b = String(sigB || '');
+            if (!a || !b) return false;
+            if (a === b) return true;
+            const shorter = a.length <= b.length ? a : b;
+            const longer = a.length <= b.length ? b : a;
+            if (shorter.length >= minPrefix && longer.startsWith(shorter)) return true;
+            if (shorter.length >= 16 && longer.includes(shorter.slice(0, 16))) return true;
+            return false;
+        }
+
+        function getProgressChatScope() {
+            try {
+                const ctx = (getHostWin()?.SillyTavern || root.SillyTavern)?.getContext?.();
+                const chatId = String(ctx?.chatId || '').trim();
+                if (chatId) return `chat:${chatId}`;
+                const charId = ctx?.characterId != null ? String(ctx.characterId) : '';
+                const name2 = String(ctx?.name2 || '').trim();
+                if (charId || name2) return `char:${charId}:${name2}`;
+            } catch {}
+            return 'default';
+        }
+
+        function readProgressStore() {
+            try {
+                const raw = getHostStorage()?.getItem?.(PROGRESS_STORAGE_KEY);
+                if (!raw) return [];
+                const arr = JSON.parse(raw);
+                return Array.isArray(arr) ? arr.filter((x) => x && typeof x === 'object') : [];
+            } catch {
+                return [];
+            }
+        }
+
+        function writeProgressStore(entries) {
+            try {
+                const trimmed = Array.isArray(entries)
+                    ? entries.sort((a, b) => (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0)).slice(0, 48)
+                    : [];
+                getHostStorage()?.setItem?.(PROGRESS_STORAGE_KEY, JSON.stringify(trimmed));
+            } catch {}
+        }
+
+        function saveReadingProgress(overrideFloorKey = '') {
+            try {
+                if (!beats.length) return;
+                const contentSig = lastFloorContentSig || streamedFloorSig || computeFloorContentSig(beats);
+                const floorKey = String(overrideFloorKey || lastFloorKey || '').trim();
+                if (!contentSig && !floorKey) return;
+                const scope = getProgressChatScope();
+                const curBeat = beats[beatIndex] || null;
+                const beatSig = curBeat ? computeBeatSig(curBeat) : lastReadBeatSig;
+                if (beatSig) lastReadBeatSig = beatSig;
+                const rec = {
+                    scope,
+                    floorKey,
+                    contentSig,
+                    beatIndex: Math.max(0, Math.min(beats.length - 1, Number(beatIndex) || 0)),
+                    beatSig: beatSig || '',
+                    totalBeats: beats.length,
+                    updatedAt: Date.now(),
+                };
+                const list = readProgressStore();
+                const idx = list.findIndex((item) => {
+                    if (item.scope !== scope) return false;
+                    if (contentSig && item.contentSig && contentSigsMatch(item.contentSig, contentSig, 10)) return true;
+                    if (floorKey && item.floorKey && item.floorKey === floorKey && (!contentSig || !item.contentSig)) return true;
+                    return false;
+                });
+                if (idx >= 0) {
+                    const prev = list[idx];
+                    list[idx] = {
+                        ...prev,
+                        ...rec,
+                        floorKey: rec.floorKey || prev.floorKey || '',
+                        contentSig: rec.contentSig.length >= String(prev.contentSig || '').length ? rec.contentSig : prev.contentSig,
+                    };
+                } else {
+                    list.unshift(rec);
+                }
+                writeProgressStore(list);
+            } catch {}
+        }
+
+        function findSavedProgress(floorKey = '', contentSig = '') {
+            try {
+                const fk = String(floorKey || '').trim();
+                const cs = String(contentSig || '').trim();
+                if (!fk && !cs) return null;
+                const scope = getProgressChatScope();
+                const list = readProgressStore();
+                // 1) 同聊天域 + 内容指纹匹配（最权威：跨流式/跨重进/跨刷新/跨换回聊天 100% 命中，且绝不会错套到新重Roll上）
+                if (cs) {
+                    const byScopeContent = list.find((item) => item.scope === scope && item.contentSig && contentSigsMatch(item.contentSig, cs, 10));
+                    if (byScopeContent) return byScopeContent;
+                    // 兼容早期未初始化 chatId 时写入的 default 域记录
+                    const byAnyContent = list.find((item) => item.contentSig && contentSigsMatch(item.contentSig, cs, 16));
+                    if (byAnyContent) return byAnyContent;
+                }
+                // 2) 同聊天域 + 同楼层号/swipe 且内容无冲突
+                if (fk) {
+                    const byFloor = list.find((item) => item.scope === scope && item.floorKey === fk && (!cs || !item.contentSig || contentSigsMatch(item.contentSig, cs, 10)));
+                    if (byFloor) return byFloor;
+                }
+            } catch {}
+            return null;
+        }
+
+        function resolvePreservedBeatIndex(nextBeats, fallbackIdx = 0, targetBeatSig = '') {
+            if (!Array.isArray(nextBeats) || !nextBeats.length) return 0;
+            const clamped = Math.max(0, Math.min(nextBeats.length - 1, Number(fallbackIdx) || 0));
+            const sig = String(targetBeatSig || '').trim();
+            if (!sig) return clamped;
+            const parts = sig.split('|');
+            const targetKind = parts[0] || '';
+            const targetSpeaker = parts[1] || '';
+            const targetDigest = parts.slice(2).join('|');
+            const matchesBeat = (b) => {
+                if (!b) return false;
+                if (targetKind && b.kind !== targetKind) return false;
+                if (targetSpeaker && b.speaker !== targetSpeaker) return false;
+                const bd = computeProseDigest(b.text || b.html || '').slice(0, 36);
+                if (!targetDigest || !bd) return false;
+                if (bd === targetDigest) return true;
+                const minL = Math.min(bd.length, targetDigest.length);
+                return minL >= 8 && (bd.startsWith(targetDigest.slice(0, minL)) || targetDigest.startsWith(bd.slice(0, minL)));
+            };
+            if (matchesBeat(nextBeats[clamped])) return clamped;
+            // 优先在原位置 ±4 拍内搜寻精确匹配（防完结后正则/拆分微移 1 拍）
+            for (let delta = 1; delta <= 4; delta++) {
+                if (clamped - delta >= 0 && matchesBeat(nextBeats[clamped - delta])) return clamped - delta;
+                if (clamped + delta < nextBeats.length && matchesBeat(nextBeats[clamped + delta])) return clamped + delta;
+            }
+            const fullHit = nextBeats.findIndex(matchesBeat);
+            return fullHit >= 0 ? fullHit : clamped;
+        }
         let lastMsgStyleText = '';
         let lastBgKey = '';
         let activeBgSlot = 'a';
@@ -4209,6 +4386,10 @@ html[data-gal-theme="dark"] textarea::placeholder {
             }
             rerollBaselineFp = `${prevSnap.index}:${prevSnap.swipeId}:${prevSnap.text.length}:${prevSnap.text.slice(0, 60)}:${prevSnap.text.slice(-40)}`;
             lastMsgFingerprint = '';
+            streamedFloorSig = '';
+            lastFloorContentSig = '';
+            lastReadBeatSig = '';
+            beatIndex = 0;
             stopSkip();
             cancelAuto();
             stopTyping();
@@ -5519,10 +5700,12 @@ html[data-gal-theme="dark"] textarea::placeholder {
             }
 
             beatIndex = Math.max(0, Math.min(beats.length - 1, idx));
+            const beat = beats[beatIndex];
+            lastReadBeatSig = computeBeatSig(beat);
             if (lastGoodSnapshot && beats.length > 0) {
                 lastGoodSnapshot.beatIndex = beatIndex;
             }
-            const beat = beats[beatIndex];
+            saveReadingProgress();
             const bubbles = getBubbles();
 
             if (beat.kind === 'talk' || beat.kind === 'psych') {
@@ -6304,7 +6487,10 @@ html[data-gal-theme="dark"] textarea::placeholder {
             const isStreaming = Boolean(loadOpts && loadOpts.streaming);
             const isRestoringSnapshot = Boolean(loadOpts && loadOpts.restoringSnapshot);
             const fp = forcedFingerprint || `${String(rawText || '').length}:${String(rawText || '').slice(0, 80)}:${String(rawText || '').slice(-40)}`;
-            if (!resetIndex && fp === lastMsgFingerprint && beats.length > 0 && !(isOpeningOpen && !manualOpeningRequested)) return;
+            if (!resetIndex && fp === lastMsgFingerprint && beats.length > 0 && !(isOpeningOpen && !manualOpeningRequested)) {
+                if (!typingDone && currentBeatFullHtml) finishTyping();
+                return;
+            }
 
             // 重 roll 保护：在重新生成启动后，如果流式轮询读到的仍是重 roll 前旧 swipe 指纹，忽略该旧内容防止闪回上一版！
             if (rerollBaselineFp && fp === rerollBaselineFp && isGenerating) {
@@ -6316,18 +6502,6 @@ html[data-gal-theme="dark"] textarea::placeholder {
 
             const floorMatch = String(forcedFingerprint || '').match(/^(-?\d+:\d+):/);
             const nextFloorKey = floorMatch ? floorMatch[1] : '';
-            const sameActiveFloor = Boolean(
-                nextFloorKey
-                && lastFloorKey
-                && nextFloorKey === lastFloorKey
-                && beats.length > 0
-                && !loadOpts.forceRewind
-            );
-            const shouldResetToStart = Boolean(
-                !sameActiveFloor
-                && (resetIndex || (nextFloorKey && lastFloorKey && nextFloorKey !== lastFloorKey))
-            );
-            const isNewFloor = shouldResetToStart;
 
             const state = getState(api);
             const parsed = extractBeats(rawText, state, { streaming: isStreaming });
@@ -6360,8 +6534,42 @@ html[data-gal-theme="dark"] textarea::placeholder {
                 return;
             }
 
+            // 进度指纹核心判定：跨流式→完结、跨退出→重进、跨刷新/切换聊天均通过内容指纹 + 楼层键 + 单拍指纹精确锚定！
+            const nextContentSig = computeFloorContentSig(parsed.beats, rawText);
+            const sameFloorKey = Boolean(nextFloorKey && lastFloorKey && nextFloorKey === lastFloorKey);
+            const sameStreamedFloor = Boolean(streamedFloorSig && nextContentSig && contentSigsMatch(streamedFloorSig, nextContentSig, 8));
+            const sameContentFloor = Boolean(lastFloorContentSig && nextContentSig && contentSigsMatch(lastFloorContentSig, nextContentSig, 10));
+            const continuingStream = Boolean(isStreaming && beats.length > 0 && !loadOpts.forceRewind && (!nextFloorKey || !lastFloorKey || nextFloorKey === lastFloorKey));
+            const sameActiveFloor = Boolean(
+                !loadOpts.forceRewind
+                && beats.length > 0
+                && (sameFloorKey || sameStreamedFloor || sameContentFloor || continuingStream)
+            );
+            const savedProgress = (!sameActiveFloor && !loadOpts.forceRewind && !isStreaming && nextContentSig)
+                ? findSavedProgress(nextFloorKey, nextContentSig)
+                : null;
+            const shouldResetToStart = Boolean(
+                !sameActiveFloor
+                && !savedProgress
+                && (resetIndex
+                    || (nextFloorKey && lastFloorKey && nextFloorKey !== lastFloorKey)
+                    || (lastFloorContentSig && nextContentSig && !sameContentFloor)
+                    || beats.length === 0)
+            );
+            const isNewFloor = shouldResetToStart;
+
             lastMsgFingerprint = fp;
             if (nextFloorKey) lastFloorKey = nextFloorKey;
+            if (nextContentSig) {
+                if (isStreaming) {
+                    if (!streamedFloorSig || nextContentSig.length >= streamedFloorSig.length || !contentSigsMatch(streamedFloorSig, nextContentSig, 8)) {
+                        streamedFloorSig = nextContentSig;
+                    }
+                } else if (sameStreamedFloor) {
+                    streamedFloorSig = '';
+                }
+                lastFloorContentSig = nextContentSig;
+            }
 
             // 仅在样式表内容真正变化时更新 <style>，避免流式输出每帧全量重算 CSS！
             const joinedStyle = parsed.styles.join('\n');
@@ -6380,6 +6588,7 @@ html[data-gal-theme="dark"] textarea::placeholder {
 
             const prevBeatsLen = isNewFloor ? 0 : beats.length;
             const prevBeatAtIndex = isNewFloor ? null : (beats[beatIndex] || null);
+            const prevBeatSig = isNewFloor ? '' : (lastReadBeatSig || computeBeatSig(prevBeatAtIndex));
             const locationChanged = Boolean(parsed.scene && lastScene && parsed.scene.location && lastScene.location && parsed.scene.location !== lastScene.location);
             const sceneChanged = Boolean(parsed.scene && (!lastScene || parsed.scene.location !== lastScene.location || parsed.scene.time !== lastScene.time));
             if (parsed.scene) lastScene = parsed.scene;
@@ -6392,7 +6601,11 @@ html[data-gal-theme="dark"] textarea::placeholder {
                     rawText: String(rawText || ''),
                     fp,
                     floorKey: lastFloorKey,
-                    beatIndex: isNewFloor ? 0 : Math.min(beatIndex, parsed.beats.length - 1),
+                    beatIndex: isNewFloor
+                        ? 0
+                        : (savedProgress
+                            ? resolvePreservedBeatIndex(parsed.beats, savedProgress.beatIndex, savedProgress.beatSig)
+                            : resolvePreservedBeatIndex(parsed.beats, beatIndex, prevBeatSig)),
                     scene: lastScene,
                 };
             }
@@ -6413,9 +6626,7 @@ html[data-gal-theme="dark"] textarea::placeholder {
                     beatIndex = 0;
                     renderBeat(0, true);
                 } else if (beats.length > 0) {
-                    if (beatIndex >= beats.length) {
-                        beatIndex = beats.length - 1;
-                    }
+                    beatIndex = resolvePreservedBeatIndex(beats, beatIndex, prevBeatSig);
                     if (beats.length !== prevBeatsLen) {
                         buildTurnCast(state);
                     }
@@ -6433,6 +6644,7 @@ html[data-gal-theme="dark"] textarea::placeholder {
                             ? '点击继续 ▾'
                             : (isGenerating ? 'AI 生成中…' : '本回合完');
                         syncChoicesVisibility();
+                        saveReadingProgress();
                         if (beats.length !== prevBeatsLen) {
                             preloadUpcomingBeats(beatIndex, state);
                         }
@@ -6442,6 +6654,8 @@ html[data-gal-theme="dark"] textarea::placeholder {
                             ? '点击继续 ▾'
                             : (isGenerating ? 'AI 生成中…' : '本回合完');
                         typeBeatHtml(nextBeatObj.html || escapeHtml(nextBeatObj.text), true);
+                        lastReadBeatSig = computeBeatSig(nextBeatObj);
+                        saveReadingProgress();
                         if (beats.length !== prevBeatsLen) {
                             preloadUpcomingBeats(beatIndex, state);
                         }
@@ -6453,6 +6667,7 @@ html[data-gal-theme="dark"] textarea::placeholder {
                             ? '点击继续 ▾'
                             : (isGenerating ? 'AI 生成中…' : '本回合完');
                         syncChoicesVisibility();
+                        saveReadingProgress();
                     }
                 }
                 return;
@@ -6476,10 +6691,35 @@ html[data-gal-theme="dark"] textarea::placeholder {
                         clearActors(false);
                     }
                 }
-            } else if (beatIndex >= beats.length) {
-                beatIndex = Math.max(0, beats.length - 1);
+            } else if (savedProgress && !sameActiveFloor) {
+                beatIndex = resolvePreservedBeatIndex(beats, savedProgress.beatIndex, savedProgress.beatSig);
+            } else {
+                beatIndex = resolvePreservedBeatIndex(beats, beatIndex, prevBeatSig);
             }
             const curTargetSnap = beatDirectorTimeline[beatIndex] || null;
+            // 若是从流式平滑收敛到终态，且当前拍文字完全一致、打字已完成，则原地静默更新总拍数/选项/进度指纹，零闪烁绝不重播打字机！
+            const settledBeatObj = beats[beatIndex];
+            const seamlessSettle = Boolean(
+                sameActiveFloor
+                && !shouldResetToStart
+                && typingDone
+                && prevBeatAtIndex
+                && settledBeatObj
+                && prevBeatAtIndex.kind === settledBeatObj.kind
+                && prevBeatAtIndex.speaker === settledBeatObj.speaker
+                && prevBeatAtIndex.html === settledBeatObj.html
+            );
+            if (seamlessSettle) {
+                lastReadBeatSig = computeBeatSig(settledBeatObj);
+                progressEl.textContent = `${beatIndex + 1} / ${beats.length}`;
+                nextHintEl.textContent = beatIndex < beats.length - 1
+                    ? '点击继续 ▾'
+                    : (isGenerating ? 'AI 生成中…' : '本回合完');
+                syncChoicesVisibility();
+                saveReadingProgress();
+                preloadUpcomingBeats(beatIndex, state);
+                return;
+            }
             updateBackground(beats[beatIndex]?.scene || parsed.scene || lastScene, state, false, curTargetSnap);
             renderBeat(beatIndex, !shouldResetToStart);
         }
@@ -6602,10 +6842,14 @@ html[data-gal-theme="dark"] textarea::placeholder {
                 setUiHidden(true);
             }
             try { getHostStorage()?.setItem?.(MODE_STORAGE_KEY, '1'); } catch {}
-            refresh(beats.length === 0);
+            refresh(false);
         }
 
         function close() {
+            if (!typingDone && currentBeatFullHtml) {
+                finishTyping();
+            }
+            saveReadingProgress();
             isOpen = false;
             cancelAuto();
             stopSkip();
@@ -7508,6 +7752,11 @@ html[data-gal-theme="dark"] textarea::placeholder {
                 lastGoodSnapshot = null;
                 lastMsgFingerprint = '';
                 lastFloorKey = '';
+                streamedFloorSig = '';
+                lastFloorContentSig = '';
+                lastReadBeatSig = '';
+                beatIndex = 0;
+                pendingNewTurnBaselineIndex = -1;
                 lastScene = null;
                 rerollBaselineFp = '';
                 sceneOutfitMap.clear();

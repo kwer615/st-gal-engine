@@ -640,3 +640,146 @@ test('v1.0.6 regressions: multi-actor positioning, speaker highlight/dim & zInde
         Object.assign(globalThis, prevGlobals);
     }
 });
+
+test('v1.0.9 regressions: progress fingerprint survives streaming end, exit/re-enter, and remount without resetting to beat 0', async () => {
+    const { parseHTML } = await import('linkedom');
+    const { mountGalStage } = await import('../core/stage.js');
+    const { document, window } = parseHTML('<!doctype html><html><body><div id="chat"></div><textarea id="send_textarea"></textarea></body></html>');
+    const prevGlobals = {
+        window: globalThis.window,
+        document: globalThis.document,
+        Image: globalThis.Image,
+        requestAnimationFrame: globalThis.requestAnimationFrame,
+        cancelAnimationFrame: globalThis.cancelAnimationFrame,
+        Event: globalThis.Event,
+        CustomEvent: globalThis.CustomEvent,
+        localStorage: globalThis.localStorage,
+    };
+    class MockImage {
+        set src(v) { this._src = v; this.complete = true; this.naturalWidth = 800; if (typeof this.onload === 'function') this.onload(); }
+        get src() { return this._src || ''; }
+        decode() { return Promise.resolve(); }
+    }
+    const storeMap = new Map();
+    const mockLs = {
+        getItem: (k) => (storeMap.has(k) ? storeMap.get(k) : null),
+        setItem: (k, v) => storeMap.set(k, String(v)),
+        removeItem: (k) => storeMap.delete(k),
+    };
+    const chatState = {
+        chatId: 'chat_progress_test_01',
+        characterId: 0,
+        name1: '林渊',
+        name2: '斗罗纪元',
+        chat: [
+            { is_user: false, is_system: true, mes: '<!-- douluo-opening-shell-v1 -->' },
+            { is_user: true, mes: '去东海学院报到' },
+        ],
+    };
+    Object.assign(globalThis, {
+        window,
+        document,
+        Image: MockImage,
+        requestAnimationFrame: (cb) => setTimeout(() => cb(Date.now()), 0),
+        cancelAnimationFrame: (id) => clearTimeout(id),
+        Event: window.Event,
+        CustomEvent: window.CustomEvent || window.Event,
+        localStorage: mockLs,
+    });
+    try { Object.defineProperty(window, 'navigator', { value: { userAgent: 'linkedom' }, configurable: true }); } catch {}
+    window.localStorage = mockLs;
+    window.Image = MockImage;
+    window.requestAnimationFrame = globalThis.requestAnimationFrame;
+    window.cancelAnimationFrame = globalThis.cancelAnimationFrame;
+    window.SillyTavern = { getContext: () => chatState };
+    window.parent = window;
+    window.top = window;
+
+    try {
+        const matcher = new AssetMatcher(catalog);
+        const directorState = new GalStageState(matcher, { era: 'D3', protagonistNames: ['林渊'], showProtagonistSprite: false });
+        const assetsBridge = createAssetsBridge({ matcher, state: directorState });
+        window.DouluoGalAssets = assetsBridge;
+        const runtimeState = {
+            era: 'D3',
+            player: { name: '林渊', level: 15 },
+            relationships: [{ name: '古月', present: true }, { name: '唐舞麟', present: true }],
+        };
+
+        const stageInst = mountGalStage(
+            { getState: () => runtimeState },
+            { autoOpen: true, assetsBridge, directorState, matcher }
+        );
+        const rootEl = document.getElementById('douluo-gal-stage-root');
+        const nextBtn = rootEl.querySelector('.dl-gal-dialog');
+
+        const chunk1 = [
+            '[背景: 东海学院操场, 清晨]',
+            '[登场: 古月, 左, 校服, 平静]',
+            '晨雾还未散尽，海风卷着微咸的气息吹过东海学院宽阔的青石操场。',
+            '【古月】{“你来得比我预计的还要早一些，林渊。”}',
+            '【唐舞麟】{“哇，操场这边的新生已经排起长队了！”}',
+        ].join('\n\n');
+
+        const chunk2 = chunk1 + '\n\n' + [
+            '古月侧过头，银白发梢在晨光下泛着微冷的清辉。',
+            '【古月】{“别分神，舞长空老师马上就要点名分班了。”}',
+            '远处传来了清脆的集合铃声，操场瞬间安静了下来。',
+        ].join('\n\n');
+
+        const finalFullMsg = `<Thought>五步推演思考内容</Thought>\n${chunk2}\n<douluo_state>{"location":"东海学院操场"}</douluo_state>`;
+
+        // 1) 流式生成第 1 段到达，玩家一边看一边往后点到第 3 拍（beatIndex = 2）
+        stageInst.setGenerating(true, 'AI 正在演绎本幕剧情…');
+        stageInst.refresh(false, { streaming: true, liveStreamText: chunk1 });
+        assert.equal(stageInst.getState().beatIndex, 0, 'stream starts at beat 0');
+        nextBtn.click(); // beat 1 (or finish typing -> click again)
+        if (stageInst.getState().beatIndex === 0) nextBtn.click();
+        nextBtn.click();
+        if (stageInst.getState().beatIndex === 1) nextBtn.click();
+        assert.equal(stageInst.getState().beatIndex, 2, 'player read ahead to beat 2 during streaming');
+
+        // 2) 流式第 2 段到达，beatIndex 必须稳稳停留在 2
+        stageInst.refresh(false, { streaming: true, liveStreamText: chunk2 });
+        assert.equal(stageInst.getState().beatIndex, 2, 'subsequent stream chunk preserves beatIndex 2');
+        assert.ok(stageInst.getState().totalBeats >= 6, 'stream appended later beats');
+
+        // 3) 流式生成结束：正式消息落盘到 chat[2]，即便触发了 resetIndex=true（如旧版 MESSAGE_RECEIVED），进度指纹也必须锁住 beatIndex=2 绝不跳回开头！
+        chatState.chat.push({ is_user: false, name: '斗罗纪元', mes: finalFullMsg, swipe_id: 0 });
+        stageInst.setGenerating(false);
+        stageInst.loadMessage(finalFullMsg, true, `2:0:${finalFullMsg.length}:final`, { streaming: false, forceLatest: true });
+        assert.equal(stageInst.getState().beatIndex, 2, 'streaming completion MUST NOT jump back to beat 0');
+
+        // 4) 继续读到第 5 拍（beatIndex = 4），然后退出 Gal 再重新进入，进度必须稳稳保持在 4！
+        nextBtn.click(); if (stageInst.getState().beatIndex === 2) nextBtn.click();
+        nextBtn.click(); if (stageInst.getState().beatIndex === 3) nextBtn.click();
+        assert.equal(stageInst.getState().beatIndex, 4, 'player advanced to beat 4');
+        stageInst.close();
+        stageInst.open();
+        assert.equal(stageInst.getState().beatIndex, 4, 'exiting and re-entering Gal keeps beatIndex 4');
+
+        // 5) 模拟彻底销毁/刷新页面后重新挂载 Gal 再进入，必须通过 localStorage 进度指纹恢复到 beatIndex 4！
+        stageInst.destroy();
+        const stageInstReloaded = mountGalStage(
+            { getState: () => runtimeState },
+            { autoOpen: false, assetsBridge, directorState, matcher }
+        );
+        stageInstReloaded.open();
+        assert.equal(stageInstReloaded.getState().beatIndex, 4, 'remounting Gal after exit/reload restores beatIndex 4 via progress fingerprint');
+
+        // 6) 当真正收到下一回合全新消息（chat[4]，不同楼层与不同内容指纹）时，正常从第 1 拍（beatIndex = 0）开始！
+        const brandNewTurn = [
+            '[背景: 东海学院五班教室, 日间]',
+            '推开五班教室木门的一瞬，冰冷的寒意扑面而来。',
+            '【舞长空】{“从今天起，你们归我管。”}',
+        ].join('\n\n');
+        chatState.chat.push({ is_user: true, mes: '走进五班教室' });
+        chatState.chat.push({ is_user: false, name: '斗罗纪元', mes: brandNewTurn, swipe_id: 0 });
+        stageInstReloaded.refresh(false, { streaming: false, forceLatest: true });
+        assert.equal(stageInstReloaded.getState().beatIndex, 0, 'brand new unread turn starts cleanly at beat 0');
+
+        stageInstReloaded.destroy();
+    } finally {
+        Object.assign(globalThis, prevGlobals);
+    }
+});

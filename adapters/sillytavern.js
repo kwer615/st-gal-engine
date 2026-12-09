@@ -644,13 +644,13 @@ export async function mountSillyTavernExtension({ baseUrl } = {}) {
         isCurrentlyGenerating = false;
         stageInst?.resetChatSession?.();
         syncDirectorPrompt();
-        syncFromChat(true);
+        syncFromChat(false);
     }));
     bindStEvent(ev.MESSAGE_SENT, onMessageSent);
-    bindStEvent(ev.MESSAGE_RECEIVED, () => requestAnimationFrame(() => syncFromChat(true, { streaming: false, forceLatest: true })));
+    bindStEvent(ev.MESSAGE_RECEIVED, () => requestAnimationFrame(() => syncFromChat(false, { streaming: false, forceLatest: true })));
     bindStEvent(ev.MESSAGE_EDITED, () => requestAnimationFrame(() => syncFromChat(false, { streaming: false, forceLatest: true })));
-    bindStEvent(ev.MESSAGE_SWIPED, () => requestAnimationFrame(() => syncFromChat(true, { streaming: false, forceLatest: true })));
-    bindStEvent(ev.MESSAGE_DELETED, () => requestAnimationFrame(() => syncFromChat(true, { streaming: false, forceLatest: true })));
+    bindStEvent(ev.MESSAGE_SWIPED, () => requestAnimationFrame(() => syncFromChat(false, { streaming: false, forceLatest: true })));
+    bindStEvent(ev.MESSAGE_DELETED, () => requestAnimationFrame(() => syncFromChat(false, { streaming: false, forceLatest: true })));
     bindStEvent(ev.GENERATION_STARTED, onGenStart);
     bindStEvent(ev.GENERATION_ENDED, onGenEnd);
     bindStEvent(ev.GENERATION_STOPPED, onGenEnd);
