@@ -4875,6 +4875,7 @@ html[data-gal-theme="dark"] textarea::placeholder {
                     const ownAgeStage = findCharacterAgeStage(b.speaker, state);
                     const testSp = assets.resolveSprite(b.speaker, {
                         era,
+                        state,
                         text: b.text || '',
                         ageStage: ownAgeStage || scAge,
                         preferredPeriod: lockedOutfit?.period || '',
@@ -4930,6 +4931,7 @@ html[data-gal-theme="dark"] textarea::placeholder {
                 const ownAgeStage = findCharacterAgeStage(rName, state);
                 const testSp = assets.resolveSprite(rName, {
                     era,
+                    state,
                     text: firstB?.text || '',
                     ageStage: ownAgeStage || scAge,
                     preferredPeriod: lockedOutfit?.period || '',
@@ -6595,8 +6597,9 @@ html[data-gal-theme="dark"] textarea::placeholder {
         function loadMessage(rawText, resetIndex = true, forcedFingerprint = '', loadOpts = {}) {
             const isStreaming = Boolean(loadOpts && loadOpts.streaming);
             const isRestoringSnapshot = Boolean(loadOpts && loadOpts.restoringSnapshot);
+            const forceRerender = Boolean(loadOpts && loadOpts.forceRerender);
             const fp = forcedFingerprint || `${String(rawText || '').length}:${String(rawText || '').slice(0, 80)}:${String(rawText || '').slice(-40)}`;
-            if (!resetIndex && fp === lastMsgFingerprint && beats.length > 0 && !(isOpeningOpen && !manualOpeningRequested)) {
+            if (!resetIndex && !forceRerender && fp === lastMsgFingerprint && beats.length > 0 && !(isOpeningOpen && !manualOpeningRequested)) {
                 if (!typingDone && currentBeatFullHtml) finishTyping();
                 return;
             }
@@ -7849,15 +7852,26 @@ html[data-gal-theme="dark"] textarea::placeholder {
             if (!ev || ev.key === THEME_STORAGE_KEY || ev.key === FONT_SCALE_KEY) {
                 syncThemeAndFont();
             }
+            if (ev && ev.key === 'douluo_genderbend_v1') {
+                onGenderbendChange();
+            }
         };
         const onViewportResize = () => {
             if (isOpen) syncMobileLandscape(true);
         };
         const onGenderbendChange = () => {
             sceneOutfitMap.clear();
+            const liveState = getState(api);
+            try {
+                const dState = options?.directorState;
+                if (dState && typeof dState.replayChat === 'function' && dState.lastRawText) {
+                    dState.processMessage(dState.lastRawText, { era: liveState?.era || dState.era || '' });
+                }
+            } catch {}
+            rebuildBeatDirectorTimeline(liveState);
             if (beats.length > 0) {
                 clearActors(true);
-                buildTurnCast(getState(api));
+                buildTurnCast(liveState);
                 renderBeat(beatIndex, true);
             }
         };

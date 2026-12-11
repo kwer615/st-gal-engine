@@ -106,7 +106,7 @@ const GOD_PERIOD_RE = /成神|神装|神王|神位|海神|修罗神|天使神|�
 const CHILD_PERIOD_RE = /幼年|童年|孩童|年幼|萝莉|正太/;
 const TEEN_SCHOOL_RE = /少年|少女|学园|校服|学院|外院|内院|零班|史莱克|诺丁|天斗|武魂殿学院|七怪/;
 const ADULT_GROWTH_RE = /青年|成年|蓝银皇|神装|海神|杀戮|婚后|成年期|成神|封号|极限斗罗|后期|长老|宗主|教皇|院长|阁主|塔主/;
-const FEMALE_VARIANT_RE = /[（(]女[)）]|女体|娘化/;
+const FEMALE_VARIANT_RE = /[（(]女[)）]|女体|娘化|女装|性转|精灵女神形态|娘化少女/;
 
 const NICHE_SCENE_RULES = [
     { queryRe: /海神缘|相亲/, bgRe: /海神缘|相亲大会/, penalty: -95 },
@@ -140,11 +140,137 @@ export class AssetMatcher {
         if (options.customAliases && typeof options.customAliases === 'object') {
             this.setCustomAliases(options.customAliases);
         }
+        this.genderbendProvider = typeof options.genderbendProvider === 'function' ? options.genderbendProvider : null;
         this.packMeta = {
             id: options.packId || 'douluo',
             name: options.packName || '斗罗纪元',
         };
         this.setCatalog(catalog, this.packMeta);
+    }
+
+    setGenderbendProvider(fn) {
+        this.genderbendProvider = typeof fn === 'function' ? fn : null;
+    }
+
+    getActiveGenderbendMap(explicitMap = null, cardState = null) {
+        const merged = {};
+        const absorb = (obj) => {
+            if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return;
+            for (const [k, v] of Object.entries(obj)) {
+                if (typeof v === 'boolean') merged[k] = v;
+                else if (v) merged[k] = true;
+            }
+        };
+        const wins = [];
+        try { if (typeof globalThis !== 'undefined') wins.push(globalThis); } catch {}
+        try { if (typeof window !== 'undefined' && !wins.includes(window)) wins.push(window); } catch {}
+        try { if (typeof window !== 'undefined' && window.parent && !wins.includes(window.parent)) wins.push(window.parent); } catch {}
+
+        // 1) localStorage fallback
+        for (const w of wins) {
+            try {
+                const raw = w?.localStorage?.getItem?.('douluo_genderbend_v1');
+                if (raw) { absorb(JSON.parse(raw)); break; }
+            } catch {}
+        }
+        // 2) Live DouluoStateStore / DouluoRuntime state.genderbends
+        for (const w of wins) {
+            try {
+                const st = w?.DouluoRuntime?.getState?.() || w?.DouluoStateStore?.loadChatState?.();
+                if (st?.genderbends) absorb(st.genderbends);
+                if (st?.genderbendMap) absorb(st.genderbendMap);
+                if (st?.flags?.genderbendMap) absorb(st.flags.genderbendMap);
+            } catch {}
+        }
+        // 3) Live DouluoEraSwitch.getGenderbend()
+        for (const w of wins) {
+            try {
+                if (typeof w?.DouluoEraSwitch?.getGenderbend === 'function') {
+                    absorb(w.DouluoEraSwitch.getGenderbend());
+                }
+            } catch {}
+        }
+        // 4) Injected provider (e.g. from sillytavern adapter)
+        if (typeof this.genderbendProvider === 'function') {
+            try { absorb(this.genderbendProvider()); } catch {}
+        }
+        // 5) Explicit cardState / explicitMap passed by caller
+        if (cardState && typeof cardState === 'object') {
+            absorb(cardState.genderbends);
+            absorb(cardState.genderbendMap);
+            absorb(cardState.flags?.genderbendMap);
+        }
+        if (explicitMap && typeof explicitMap === 'object') {
+            absorb(explicitMap);
+        }
+        return merged;
+    }
+
+    resolveGenderbendKey(rawName, resolvedRecordName = '') {
+        const keyMap = this.catalog?.genderbendKeyMap || {};
+        const aliases = this.catalog?.aliases || {};
+        const candidates = [];
+        const push = (v) => {
+            const c = cleanCharName(v);
+            if (!c) return;
+            if (!candidates.includes(c)) candidates.push(c);
+            const noFem = c.replace(/[（(]女[)）]$/, '').trim();
+            if (noFem && !candidates.includes(noFem)) candidates.push(noFem);
+            const noParen = noFem.replace(/[（(][^）)]{1,14}[）)]$/, '').trim();
+            if (noParen && !candidates.includes(noParen)) candidates.push(noParen);
+        };
+        push(rawName);
+        push(resolvedRecordName);
+        for (const c of [...candidates]) {
+            if (aliases[c]) push(aliases[c]);
+        }
+        for (const c of candidates) {
+            if (keyMap[c]) return keyMap[c];
+        }
+        return '';
+    }
+
+    isCharacterGenderbent(rawName, explicitMap = null, cardState = null, resolvedRecordName = '') {
+        const cleaned = cleanCharName(rawName);
+        if (!cleaned) return false;
+        if (/[（(]女[)）]|娘化|女装|性转/.test(cleaned)) return true;
+
+        const gbMap = this.getActiveGenderbendMap(explicitMap, cardState);
+        const gbKey = this.resolveGenderbendKey(cleaned, resolvedRecordName);
+        if (gbKey && gbMap[gbKey]) return true;
+        if (gbMap[cleaned]) return true;
+        const baseRec = cleanCharName(resolvedRecordName).replace(/[（(]女[)）]$/, '');
+        if (baseRec && gbMap[baseRec]) return true;
+
+        // Fallback: check live cardState.relationships gender field when character has a known female/genderbend variant
+        const hasKnownFemVariant = Boolean(
+            gbKey
+            || (baseRec && (this._charIndex.has(`${baseRec}（女）`) || this._charIndex.has(`${baseRec}(女)`)))
+            || this._charIndex.has(`${cleaned}（女）`)
+        );
+        if (hasKnownFemVariant) {
+            let st = cardState;
+            if (!st) {
+                try {
+                    const w = (typeof window !== 'undefined' && (window.DouluoRuntime ? window : window.parent)) || globalThis;
+                    st = w?.DouluoRuntime?.getState?.() || w?.DouluoStateStore?.loadChatState?.() || null;
+                } catch {}
+            }
+            const rels = Array.isArray(st?.relationships) ? st.relationships : [];
+            for (const r of rels) {
+                if (!r || typeof r !== 'object') continue;
+                const rn = cleanCharName(r.name);
+                if (!rn) continue;
+                const rnNoFem = rn.replace(/[（(]女[)）]$/, '');
+                if (rn === cleaned || rnNoFem === cleaned || (baseRec && (rn === baseRec || rnNoFem === baseRec))) {
+                    const g = String(r.gender || '').trim();
+                    if ((/[（(]女[)）]/.test(rn)) || (g.includes('女') && !g.includes('男'))) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
     }
 
     setCustomAliases(map = {}) {
@@ -258,7 +384,7 @@ export class AssetMatcher {
      * 4) Stripped parenthetical annotation (e.g. 三眼金猊（化形） -> 三眼金猊 -> 王秋儿, preserving （女）)
      * 5) Live DouluoIdentityMapV3 / state.relationships alias bridge (if mounted on host)
      */
-    resolveCharacterPool(rawName, preferredScope = 'auto') {
+    resolveCharacterPool(rawName, preferredScope = 'auto', opts = {}) {
         const cleaned = cleanCharName(rawName);
         if (!cleaned) return null;
 
@@ -310,6 +436,21 @@ export class AssetMatcher {
 
         if (!record || !record.entries.length) return null;
 
+        // 6) Automatic Genderbend redirect: when genderbend switch is ON for this character
+        //    (e.g. 霍雨浩 -> huoYuhao: true), transparently resolve to the dedicated `霍雨浩（女）` female pool!
+        if (opts?.genderbend !== false && !/[（(]女[)）]$/.test(record.name)) {
+            const wantFemPool = opts?.genderbend === true
+                || this.isCharacterGenderbent(cleaned, opts?.genderbendMap, opts?.state, record.name);
+            if (wantFemPool) {
+                const femRecord = this._charIndex.get(`${record.name}（女）`)
+                    || this._charIndex.get(`${record.name}(女)`)
+                    || null;
+                if (femRecord && femRecord.entries.length) {
+                    record = femRecord;
+                }
+            }
+        }
+
         const normPref = String(preferredScope || 'auto').trim();
         const hasPref = normPref && normPref.toLowerCase() !== 'auto';
         const effectiveEra = hasPref && record.scopes.some((s) => s.toLowerCase() === normPref.toLowerCase())
@@ -324,7 +465,11 @@ export class AssetMatcher {
      */
     matchSprite(query = {}) {
         const preferredScope = String(query.era || query.scope || 'auto').trim();
-        const pool = this.resolveCharacterPool(query.character, preferredScope);
+        const pool = this.resolveCharacterPool(query.character, preferredScope, {
+            genderbend: query.genderbend,
+            genderbendMap: query.genderbendMap,
+            state: query.state,
+        });
 
         if (!pool) {
             if (query.allowNpcFallback && Array.isArray(this.catalog.npcFallbacks) && this.catalog.npcFallbacks.length) {
@@ -401,7 +546,11 @@ export class AssetMatcher {
         const wantsDark = /黑化|堕落|邪魂师|圣灵教|魔皇|深渊|罗刹/.test(fullCtxText);
         const wantsMilitary = /军装|军服|血神军团|军营|前线|统帅|元帅|将军/.test(fullCtxText);
         const wantsFormalGown = /礼服|礼裙|晚礼|盛装|宴会|舞会|晚宴/.test(fullCtxText);
-        const wantFem = Boolean(query.genderbend) || FEMALE_VARIANT_RE.test(`${query.character || ''} ${fullCtxText}`);
+        const wantFem = query.genderbend !== false && (
+            Boolean(query.genderbend)
+            || this.isCharacterGenderbent(query.character, query.genderbendMap, query.state, record.name)
+            || FEMALE_VARIANT_RE.test(`${query.character || ''} ${record.name || ''} ${fullCtxText}`)
+        );
         const hasNonFullBody = entries.some((e) => e.framing && e.framing !== '全身');
         const isNeutralMood = !rawMood || rawMood === '平静' || rawMood === '默认' || rawMood === 'neutral';
 

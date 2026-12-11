@@ -208,9 +208,40 @@ export async function mountSillyTavernExtension({ baseUrl } = {}) {
         registry.setActivePack(settings.activePackId);
     }
 
+    const getEffectiveGenderbendMap = () => {
+        const merged = {};
+        const absorb = (obj) => {
+            if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return;
+            for (const [k, v] of Object.entries(obj)) {
+                if (typeof v === 'boolean') merged[k] = v;
+                else if (v) merged[k] = true;
+            }
+        };
+        try {
+            const raw = window.localStorage?.getItem?.('douluo_genderbend_v1');
+            if (raw) absorb(JSON.parse(raw));
+        } catch {}
+        try {
+            const curCtx = getStContext() || ctx;
+            absorb(curCtx?.chatMetadata?.variables?.douluo_genderbend);
+        } catch {}
+        try {
+            const cardState = window.DouluoRuntime?.getState?.() || window.DouluoStateStore?.loadChatState?.();
+            absorb(cardState?.genderbends);
+            absorb(cardState?.genderbendMap);
+            absorb(cardState?.flags?.genderbendMap);
+        } catch {}
+        try {
+            const es = window.DouluoEraSwitch || window.parent?.DouluoEraSwitch;
+            if (typeof es?.getGenderbend === 'function') absorb(es.getGenderbend());
+        } catch {}
+        return merged;
+    };
+
     const matcher = new AssetMatcher(registry.getActiveCatalog(), {
         baseUrl: settings.customBaseUrl || undefined,
         customAliases: getEffectiveCustomAliases(),
+        genderbendProvider: getEffectiveGenderbendMap,
     });
 
     const syncCustomAliasesToMatcher = () => {
@@ -846,10 +877,31 @@ export async function mountSillyTavernExtension({ baseUrl } = {}) {
     // 监听来自状态栏 / 对话气泡头像弹窗或外部的映射变更，立即刷新立绘匹配与舞台显示
     const onIdentityMapChanged = () => {
         syncCustomAliasesToMatcher();
-        syncFromChat(false);
+        syncFromChat(false, { streaming: false, forceLatest: true, forceRerender: true });
     };
     window.addEventListener('douluo:identity-map-changed', onIdentityMapChanged);
     cleanups.push(() => window.removeEventListener('douluo:identity-map-changed', onIdentityMapChanged));
+
+    // 监听娘化开关或世界书变更，立即重算导演状态与舞台立绘（无需重新生成正文）
+    const onGenderbendOrWorldbookChanged = () => {
+        syncFromChat(false, { streaming: false, forceLatest: true, forceRerender: true });
+    };
+    window.addEventListener('douluo:genderbend-change', onGenderbendOrWorldbookChanged);
+    cleanups.push(() => window.removeEventListener('douluo:genderbend-change', onGenderbendOrWorldbookChanged));
+    if (ev.WORLDINFO_UPDATED) {
+        bindStEvent(ev.WORLDINFO_UPDATED, () => {
+            try {
+                const es = window.DouluoEraSwitch || window.parent?.DouluoEraSwitch;
+                if (typeof es?.getEraStatus === 'function') {
+                    Promise.resolve(es.getEraStatus()).then(() => {
+                        syncFromChat(false, { streaming: false, forceLatest: true, forceRerender: true });
+                    }).catch(() => {});
+                    return;
+                }
+            } catch {}
+            requestAnimationFrame(() => syncFromChat(false, { streaming: false, forceLatest: true, forceRerender: true }));
+        });
+    }
 
     // 10) Mount compact SillyTavern Extensions Panel entry (with Check Update & One-Click Update)
     const stPanelContainer = document.getElementById('extensions_settings2')

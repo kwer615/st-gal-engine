@@ -92,11 +92,12 @@ export function createAssetsBridge({ matcher, state, registry }) {
 
     function isCharacterGenderbent(name, gbMap, cardState) {
         if (!name) return false;
-        if (/[（(]女[)）]|娘化|女装|性转/.test(String(name))) return true;
-        if (gbMap && typeof gbMap === 'object') {
-            if (gbMap[name]) return true;
+        if (typeof matcher?.isCharacterGenderbent === 'function') {
+            return matcher.isCharacterGenderbent(name, gbMap, cardState);
         }
-        const map = cardState?.genderbendMap || cardState?.flags?.genderbendMap;
+        if (/[（(]女[)）]|娘化|女装|性转/.test(String(name))) return true;
+        if (gbMap && typeof gbMap === 'object' && gbMap[name]) return true;
+        const map = cardState?.genderbends || cardState?.genderbendMap || cardState?.flags?.genderbendMap;
         if (map && typeof map === 'object' && map[name]) return true;
         return false;
     }
@@ -107,24 +108,21 @@ export function createAssetsBridge({ matcher, state, registry }) {
             rawName = opts.name || opts.character || '';
         }
         const era = String(opts.era || state?.era || 'D1').trim();
-        let queryName = String(rawName || '').trim();
+        const queryName = String(rawName || '').trim();
         if (!queryName) return null;
 
-        // Genderbend variant lookup if requested
-        if (opts.genderbend) {
-            const cat = getCatalog();
-            const gbMapped = cat?.genderbendKeyMap?.[queryName];
-            if (gbMapped) queryName = gbMapped;
-            else if (!/[（(]女[)）]/.test(queryName)) {
-                const candidate = `${queryName}（女）`;
-                if (matcher.resolveCharacterPool(candidate, era)) {
-                    queryName = candidate;
-                }
-            }
-        }
+        const gbOpts = {
+            genderbend: opts.genderbend,
+            genderbendMap: opts.genderbendMap,
+            state: opts.state,
+        };
+        const wantGenderbend = opts.genderbend !== false && (
+            opts.genderbend === true
+            || isCharacterGenderbent(queryName, opts.genderbendMap, opts.state)
+        );
 
         // Pull persistent wardrobe memory (from [换装] or manual Wardrobe drawer lock)
-        const pool = matcher.resolveCharacterPool(queryName, era);
+        const pool = matcher.resolveCharacterPool(queryName, era, { ...gbOpts, genderbend: wantGenderbend ? true : opts.genderbend });
         const canonicalName = pool ? pool.record.name : queryName;
         const ward = state?.wardrobe?.get(canonicalName) || null;
 
@@ -147,6 +145,9 @@ export function createAssetsBridge({ matcher, state, registry }) {
             slot,
             text: opts.text || '',
             title: opts.title || '',
+            genderbend: wantGenderbend ? true : opts.genderbend,
+            genderbendMap: opts.genderbendMap,
+            state: opts.state,
             preferredPeriod: ward?.outfit ? '' : (opts.preferredPeriod || opts.lockedPeriod || ''),
             framing: ward?.outfit ? '' : (opts.preferredFraming || opts.framing || ''),
             preferredSlug: ward?.outfit ? '' : (opts.preferredSlug || ''),

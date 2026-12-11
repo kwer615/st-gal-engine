@@ -821,3 +821,51 @@ test('v1.1.0 character identity & custom alias mapping works for canon pre-names
     assert.equal(snap.slots.center.match.character, '王秋儿');
     assert.ok(matcher.listAllCharacterNames().includes('王秋儿'), 'listAllCharacterNames exposes catalog targets');
 });
+
+test('v1.1.1 genderbend switch redirects director tags, aliases, bridge & in-pool variants to female sprites', () => {
+    let activeGb = { huoYuhao: true, tangSan: false, qianLei: true };
+    const matcher = new AssetMatcher(catalog, {
+        genderbendProvider: () => activeGb,
+    });
+    const state = new GalStageState(matcher, { era: 'D2' });
+    const bridge = createAssetsBridge({ matcher, state });
+
+    // 1) Director protocol [登场:霍雨浩] + [表情:霍雨浩,害羞] MUST resolve to 霍雨浩（女）!
+    const snap1 = state.applyMessage('[登场:霍雨浩|位=中|情=微笑]\n【霍雨浩】{“初次见面，请多指教。”}\n[表情:霍雨浩,害羞]');
+    assert.ok(snap1.slots.center, '霍雨浩 should enter center slot');
+    assert.equal(snap1.slots.center.character, '霍雨浩（女）', 'director [登场:霍雨浩] must resolve to 霍雨浩（女）');
+    assert.equal(snap1.slots.center.match.character, '霍雨浩（女）');
+    assert.match(snap1.slots.center.match.entry.path, /霍雨浩（女）|d2-030/, 'sprite path must be female variant');
+
+    // 2) Alias [登场:雨浩] also resolves to 霍雨浩（女）
+    const aliasRes = matcher.matchSprite({ character: '雨浩', era: 'D2', mood: '微笑' });
+    assert.equal(aliasRes.matched, true);
+    assert.equal(aliasRes.character, '霍雨浩（女）', 'alias 雨浩 must resolve to 霍雨浩（女）');
+
+    // 3) Non-director assetsBridge with English-key gbMap { huoYuhao: true } MUST work (never queryName="huoYuhao"!)
+    assert.equal(bridge.isCharacterGenderbent('霍雨浩', { huoYuhao: true }, null), true);
+    assert.equal(bridge.isCharacterGenderbent('霍雨浩', { huoYuhao: false }, null), false);
+    const bridgeSp = bridge.resolveSprite('霍雨浩', { era: 'D2', genderbendMap: { huoYuhao: true }, genderbend: true });
+    assert.ok(bridgeSp && bridgeSp.url, 'assetsBridge.resolveSprite must succeed for genderbent 霍雨浩');
+    assert.equal(bridgeSp.canonicalName, '霍雨浩（女）');
+
+    // 4) In-pool genderbend variant (D4 钱磊 -> 娘化少女期)
+    const qlRes = matcher.matchSprite({ character: '钱磊', era: 'D4', mood: '微笑' });
+    assert.equal(qlRes.matched, true);
+    assert.match(qlRes.entry.period, /娘化/, 'in-pool genderbend 钱磊 must select 娘化少女期');
+
+    // 5) Status-bar relationships gender='女' fallback even when switch map is empty
+    activeGb = {};
+    const relRes = matcher.matchSprite({
+        character: '霍雨浩',
+        era: 'D2',
+        state: { relationships: [{ name: '霍雨浩', gender: '女' }] },
+    });
+    assert.equal(relRes.matched, true);
+    assert.equal(relRes.character, '霍雨浩（女）', 'relationships gender=女 fallback must resolve to 霍雨浩（女）');
+
+    // 6) When genderbend is OFF and no female gender in relationships, reverts cleanly to male 霍雨浩
+    const maleRes = matcher.matchSprite({ character: '霍雨浩', era: 'D2', mood: '平静' });
+    assert.equal(maleRes.matched, true);
+    assert.equal(maleRes.character, '霍雨浩', 'reverts to male 霍雨浩 when genderbend OFF');
+});
