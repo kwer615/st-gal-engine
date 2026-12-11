@@ -6175,16 +6175,119 @@ html[data-gal-theme="dark"] textarea::placeholder {
                 `;
             }).filter(Boolean).join('');
 
+            const unmatchedNames = collectUnmatchedCharacters();
+            const unmatchedBannerHtml = unmatchedNames.length
+                ? `<div class="dl-gal-s-section" style="margin-bottom:10px;padding:8px 10px;">
+                    <div class="dl-gal-s-meta" style="margin-bottom:6px;">检测到本轮改名/未匹配角色（点选一键映射原著立绘与气泡头像）：</div>
+                    <div class="dl-gal-w-tags">
+                      ${unmatchedNames.map((u) => `<button type="button" class="dl-gal-w-tag" data-open-alias-tab="${escapeHtml(u)}">+ 映射「${escapeHtml(u)}」</button>`).join('')}
+                    </div>
+                  </div>`
+                : `<div style="display:flex;justify-content:flex-end;margin-bottom:8px;">
+                    <button type="button" class="dl-gal-w-tag" data-open-alias-tab="">管理改名 / 别名角色映射 →</button>
+                  </div>`;
+
             drawerBodyEl.innerHTML = `
               <input type="text" class="dl-gal-bg-search" data-gal-wardrobe-search placeholder="搜索角色名换装（如：小舞、唐三、比比东、霍雨浩）…" value="${escapeHtml(filterText)}" />
+              ${unmatchedBannerHtml}
               ${cardsHtml || '<div class="dl-gal-opening-empty">当前场上暂无角色，可在上方搜索任意角色预先锁定服装。</div>'}
             `;
             const inp = drawerBodyEl.querySelector('[data-gal-wardrobe-search]');
             if (inp) inp.addEventListener('input', (e) => renderWardrobeDrawer(e.target.value));
         }
 
-        function renderSettingsDrawer(statusMessage = '', tabOverride = '') {
-            if (tabOverride === 'general' || tabOverride === 'protagonist') {
+        function collectUnmatchedCharacters() {
+            const dMatcher = options?.matcher;
+            const dState = options?.directorState;
+            if (!dMatcher?.resolveCharacterPool) return [];
+            const st = getState(api);
+            const era = dState?.era || st?.era || 'auto';
+            const skip = new Set(['', '旁白', '系统', '主角', '我', '你', 'User', 'user', '待开局', '未命名魂师', '无名旅者']);
+            const pName = String(st?.player?.name || '').trim();
+            if (pName) skip.add(pName);
+            const personaName = readHostPersonaName();
+            if (personaName) skip.add(personaName);
+
+            const found = [];
+            const seen = new Set();
+            const consider = (raw) => {
+                const nm = String(raw || '').trim();
+                if (!nm || nm.length > 20 || skip.has(nm) || seen.has(nm)) return;
+                if (dState?.isProtagonist?.(nm)) return;
+                if (dMatcher.resolveCharacterPool(nm, era)) return;
+                seen.add(nm);
+                found.push(nm);
+            };
+            for (const b of beats || []) {
+                if (b && !b.isUser && b.speaker) consider(b.speaker);
+            }
+            for (const cmd of dState?.lastCommands || []) {
+                if (cmd && cmd.character && !cmd.isProtagonist) consider(cmd.character);
+            }
+            for (const rel of Array.isArray(st?.relationships) ? st.relationships : []) {
+                if (rel && rel.present !== false && rel.name) consider(rel.name);
+            }
+            return found.slice(0, 12);
+        }
+
+        let aliasDraftPrefill = '';
+
+        function renderAliasMappingTab(tabsHtml, statusMessage = '', prefillAlias = '') {
+            if (prefillAlias) aliasDraftPrefill = String(prefillAlias).trim();
+            const bridge = options?.settingsBridge || {};
+            const mappings = typeof bridge.listIdentityMappings === 'function' ? bridge.listIdentityMappings() : [];
+            const catalogNames = typeof bridge.listCatalogCharacters === 'function'
+                ? bridge.listCatalogCharacters()
+                : (options?.matcher?.listAllCharacterNames?.() || []);
+            const unmatched = collectUnmatchedCharacters();
+
+            const unmatchedHtml = unmatched.length
+                ? `<div class="dl-gal-s-section">
+                    <div class="dl-gal-s-title">本回合未匹配角色（点选自动填入左侧）</div>
+                    <div class="dl-gal-w-tags">
+                      ${unmatched.map((nm) => `<button type="button" class="dl-gal-w-tag" data-s-pick-unmatched="${escapeHtml(nm)}">${escapeHtml(nm)}</button>`).join('')}
+                    </div>
+                  </div>`
+                : '';
+
+            const listHtml = mappings.length
+                ? mappings.map((m) => `
+                  <div class="dl-gal-s-row">
+                    <span><b>${escapeHtml(m.alias)}</b> → ${escapeHtml(m.target)} <span style="opacity:.68;font-size:11px">[${m.scope === 'global' ? '全局' : '当前存档'}]</span></span>
+                    <button type="button" class="dl-gal-w-tag" data-s-del-alias="${escapeHtml(m.alias)}" data-s-del-scope="${escapeHtml(m.scope)}">移除</button>
+                  </div>
+                `).join('')
+                : '<div class="dl-gal-s-meta">暂无自定义映射。内置原著别名（如 三眼金猊/帝皇瑞兽→王秋儿、银龙王→古月娜、冰碧帝皇蝎→冰帝、兽神→帝天、柔骨魅兔→小舞 等）已默认自动识别。</div>';
+
+            drawerBodyEl.innerHTML = `
+              ${tabsHtml}
+              ${unmatchedHtml}
+              <div class="dl-gal-s-section">
+                <div class="dl-gal-s-title">新增角色映射（Gal 立绘 + 对话气泡 + 状态栏三端同步）</div>
+                <div class="dl-gal-s-meta" style="margin-bottom:6px">改写时间线或给角色另取新名后，将其映射到对应原著角色，气泡与立绘仍保留剧情名字但自动使用目标形象。</div>
+                <input type="text" class="dl-gal-s-input" data-s-alias-from value="${escapeHtml(aliasDraftPrefill)}" placeholder="剧情里的名字 / 化名（例如：三眼金猊、金儿）" />
+                <input type="text" class="dl-gal-s-input" list="dl-gal-alias-targets" data-s-alias-to placeholder="映射到图库角色（例如：王秋儿、古月娜、小舞）" />
+                <datalist id="dl-gal-alias-targets">
+                  ${catalogNames.map((cn) => `<option value="${escapeHtml(cn)}"></option>`).join('')}
+                </datalist>
+                <label class="dl-gal-s-row" style="margin-top:4px">
+                  <span>全局生效（所有存档共用；不勾则仅当前存档）</span>
+                  <input type="checkbox" data-s-alias-global />
+                </label>
+                ${statusMessage ? `<div class="dl-gal-s-meta" style="margin-top:4px;color:#93c5fd">${escapeHtml(statusMessage)}</div>` : ''}
+                <div class="dl-gal-s-actions">
+                  <button type="button" class="dl-gal-s-btn is-primary" data-s-add-alias>保存映射并立即生效</button>
+                </div>
+              </div>
+              <div class="dl-gal-s-section">
+                <div class="dl-gal-s-title">已生效的自定义映射（${mappings.length} 条）</div>
+                ${listHtml}
+              </div>
+            `;
+        }
+
+        function renderSettingsDrawer(statusMessage = '', tabOverride = '', prefillAlias = '') {
+            if (tabOverride === 'general' || tabOverride === 'protagonist' || tabOverride === 'aliases') {
                 settingsTab = tabOverride;
             }
             const bridge = options?.settingsBridge || {};
@@ -6193,18 +6296,24 @@ html[data-gal-theme="dark"] textarea::placeholder {
             const packs = options?.registry?.listPacks?.() || [];
             const activePackId = options?.registry?.activePackId || '';
 
-            drawerTitleEl.textContent = `设置与主角立绘 (v${version})`;
+            drawerTitleEl.textContent = `设置与映射 (v${version})`;
 
             const tabsHtml = `
               <div class="dl-gal-s-tabs" role="tablist">
                 <button type="button" class="dl-gal-s-tab${settingsTab === 'general' ? ' is-active' : ''}" data-s-tab="general">通用与更新</button>
-                <button type="button" class="dl-gal-s-tab${settingsTab === 'protagonist' ? ' is-active' : ''}" data-s-tab="protagonist">主角立绘设置</button>
+                <button type="button" class="dl-gal-s-tab${settingsTab === 'aliases' ? ' is-active' : ''}" data-s-tab="aliases">角色映射</button>
+                <button type="button" class="dl-gal-s-tab${settingsTab === 'protagonist' ? ' is-active' : ''}" data-s-tab="protagonist">主角立绘</button>
               </div>
             `;
 
             if (settingsTab === 'protagonist') {
                 renderUserSpriteDrawer(tabsHtml);
-                drawerTitleEl.textContent = `设置与主角立绘 (v${version})`;
+                drawerTitleEl.textContent = `设置与映射 (v${version})`;
+                return;
+            }
+            if (settingsTab === 'aliases') {
+                renderAliasMappingTab(tabsHtml, statusMessage, prefillAlias);
+                drawerTitleEl.textContent = `设置与映射 (v${version})`;
                 return;
             }
 
@@ -7066,7 +7175,56 @@ html[data-gal-theme="dark"] textarea::placeholder {
                 applyWardrobeChange(wClear.dataset.wClear);
                 return;
             }
-            // Settings tab switch (通用与更新 <-> 主角立绘设置)
+            // Quick jump from Wardrobe -> Settings Alias Mapping tab
+            const openAliasBtn = e.target.closest?.('[data-open-alias-tab]');
+            if (openAliasBtn) {
+                const prefill = openAliasBtn.getAttribute('data-open-alias-tab') || '';
+                activeDrawer = 'settings';
+                drawerEl.classList.add('is-open');
+                renderSettingsDrawer('', 'aliases', prefill);
+                return;
+            }
+            // Alias mapping tab actions
+            const pickUnmatchedBtn = e.target.closest?.('[data-s-pick-unmatched]');
+            if (pickUnmatchedBtn) {
+                const nm = pickUnmatchedBtn.getAttribute('data-s-pick-unmatched') || '';
+                aliasDraftPrefill = nm;
+                const fromInp = drawerBodyEl.querySelector('[data-s-alias-from]');
+                const toInp = drawerBodyEl.querySelector('[data-s-alias-to]');
+                if (fromInp) fromInp.value = nm;
+                if (toInp) toInp.focus();
+                return;
+            }
+            if (e.target.closest?.('[data-s-add-alias]') && options?.settingsBridge?.setIdentityMapping) {
+                const fromVal = String(drawerBodyEl.querySelector('[data-s-alias-from]')?.value || '').trim();
+                const toVal = String(drawerBodyEl.querySelector('[data-s-alias-to]')?.value || '').trim();
+                const isGlobal = Boolean(drawerBodyEl.querySelector('[data-s-alias-global]')?.checked);
+                if (!fromVal || !toVal) {
+                    renderSettingsDrawer('请先填写剧情中的名字和要映射的目标角色名', 'aliases', fromVal);
+                    return;
+                }
+                const res = options.settingsBridge.setIdentityMapping(fromVal, toVal, isGlobal ? 'global' : 'chat');
+                if (res?.ok) {
+                    aliasDraftPrefill = '';
+                    clearActors(true);
+                    refresh(false);
+                    renderSettingsDrawer(`已保存映射：${fromVal} → ${toVal}（已同步立绘与对话气泡）`, 'aliases', '');
+                } else {
+                    renderSettingsDrawer(res?.error || '保存映射失败', 'aliases', fromVal);
+                }
+                return;
+            }
+            const delAliasBtn = e.target.closest?.('[data-s-del-alias]');
+            if (delAliasBtn && options?.settingsBridge?.removeIdentityMapping) {
+                const aliasName = delAliasBtn.getAttribute('data-s-del-alias') || '';
+                const scope = delAliasBtn.getAttribute('data-s-del-scope') || 'all';
+                options.settingsBridge.removeIdentityMapping(aliasName, scope);
+                clearActors(true);
+                refresh(false);
+                renderSettingsDrawer(`已移除映射「${aliasName}」`, 'aliases', '');
+                return;
+            }
+            // Settings tab switch (通用与更新 <-> 角色映射 <-> 主角立绘)
             const sTabBtn = e.target.closest?.('[data-s-tab]');
             if (sTabBtn) {
                 const nextTab = sTabBtn.getAttribute('data-s-tab') || 'general';

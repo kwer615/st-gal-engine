@@ -23,6 +23,8 @@ import {
 export const EXTENSION_ID = 'douluo-gal-engine';
 const DIRECTOR_PROMPT_KEY = 'douluo-gal-engine-director';
 
+const IDENTITY_MAP_STORAGE_KEY = 'douluo_identity_map_v1';
+
 const DEFAULT_EXT_SETTINGS = {
     enabled: true,
     injectDirectorPrompt: true,
@@ -33,6 +35,8 @@ const DEFAULT_EXT_SETTINGS = {
     customBaseUrl: '',
     externalPackUrls: [],
     activePackId: 'douluo-builtin',
+    customAliases: {},
+    chatCustomAliases: {},
 };
 
 function buildDirectorPromptText() {
@@ -120,10 +124,73 @@ export async function mountSillyTavernExtension({ baseUrl } = {}) {
     const settings = Object.assign({}, DEFAULT_EXT_SETTINGS, extSettings[EXTENSION_ID]);
     extSettings[EXTENSION_ID] = settings;
     if (!Array.isArray(settings.externalPackUrls)) settings.externalPackUrls = [];
+    if (!settings.customAliases || typeof settings.customAliases !== 'object' || Array.isArray(settings.customAliases)) {
+        settings.customAliases = {};
+    }
+    if (!settings.chatCustomAliases || typeof settings.chatCustomAliases !== 'object' || Array.isArray(settings.chatCustomAliases)) {
+        settings.chatCustomAliases = {};
+    }
 
     const saveSettings = () => {
         extSettings[EXTENSION_ID] = settings;
         try { ctx.saveSettingsDebounced?.(); } catch {}
+    };
+
+    const resolveCurrentChatKey = () => {
+        try {
+            const idMap = window.DouluoIdentityMapV3 || window.parent?.DouluoIdentityMapV3;
+            if (typeof idMap?.getChatKey === 'function') return idMap.getChatKey();
+        } catch {}
+        try {
+            const cid = String(window.DouluoRuntime?.getState?.()?.campaignId || '').trim();
+            if (cid) return `cid:${cid}`;
+        } catch {}
+        const curCtx = getStContext() || ctx;
+        const chatId = String(curCtx?.chatId || '').trim();
+        return chatId ? `chat:${chatId}` : 'chat:default';
+    };
+
+    const readSharedIdentityStorage = () => {
+        try {
+            const raw = window.localStorage?.getItem(IDENTITY_MAP_STORAGE_KEY);
+            if (!raw) return { version: 1, global: {}, chats: {} };
+            const parsed = JSON.parse(raw);
+            return {
+                version: 1,
+                global: (parsed?.global && typeof parsed.global === 'object' && !Array.isArray(parsed.global)) ? { ...parsed.global } : {},
+                chats: (parsed?.chats && typeof parsed.chats === 'object' && !Array.isArray(parsed.chats)) ? { ...parsed.chats } : {},
+            };
+        } catch {
+            return { version: 1, global: {}, chats: {} };
+        }
+    };
+
+    const writeSharedIdentityStorage = (obj) => {
+        try {
+            window.localStorage?.setItem(IDENTITY_MAP_STORAGE_KEY, JSON.stringify({
+                version: 1,
+                global: obj?.global || {},
+                chats: obj?.chats || {},
+            }));
+        } catch {}
+    };
+
+    const getEffectiveCustomAliases = () => {
+        const chatKey = resolveCurrentChatKey();
+        const shared = readSharedIdentityStorage();
+        const merged = {
+            ...(shared.global || {}),
+            ...(settings.customAliases || {}),
+            ...(shared.chats?.[chatKey] || {}),
+            ...(settings.chatCustomAliases?.[chatKey] || {}),
+        };
+        try {
+            const cardState = window.DouluoRuntime?.getState?.() || window.DouluoStateStore?.loadChatState?.();
+            if (cardState?.characterAliases && typeof cardState.characterAliases === 'object') {
+                Object.assign(merged, cardState.characterAliases);
+            }
+        } catch {}
+        return merged;
     };
 
     // 3) PackRegistry + AssetMatcher + GalStageState + AssetsBridge
@@ -143,7 +210,12 @@ export async function mountSillyTavernExtension({ baseUrl } = {}) {
 
     const matcher = new AssetMatcher(registry.getActiveCatalog(), {
         baseUrl: settings.customBaseUrl || undefined,
+        customAliases: getEffectiveCustomAliases(),
     });
+
+    const syncCustomAliasesToMatcher = () => {
+        matcher.setCustomAliases(getEffectiveCustomAliases());
+    };
 
     const directorState = new GalStageState(matcher, {
         enabled: settings.enabled,
@@ -324,6 +396,120 @@ export async function mountSillyTavernExtension({ baseUrl } = {}) {
             matcher.setCatalog(registry.getActiveCatalog());
             return loaded;
         },
+        listCatalogCharacters: () => matcher.listAllCharacterNames(),
+        listIdentityMappings: () => {
+            const chatKey = resolveCurrentChatKey();
+            const shared = readSharedIdentityStorage();
+            const chatMap = {
+                ...(shared.chats?.[chatKey] || {}),
+                ...(settings.chatCustomAliases?.[chatKey] || {}),
+            };
+            const globalMap = {
+                ...(shared.global || {}),
+                ...(settings.customAliases || {}),
+            };
+            try {
+                const cardState = window.DouluoRuntime?.getState?.() || window.DouluoStateStore?.loadChatState?.();
+                if (cardState?.characterAliases && typeof cardState.characterAliases === 'object') {
+                    Object.assign(chatMap, cardState.characterAliases);
+                }
+            } catch {}
+            const list = [];
+            for (const [alias, target] of Object.entries(chatMap)) {
+                if (alias && target) list.push({ alias, target, scope: 'chat' });
+            }
+            for (const [alias, target] of Object.entries(globalMap)) {
+                if (alias && target) {
+                    list.push({
+                        alias,
+                        target,
+                        scope: 'global',
+                        overriddenByChat: Object.prototype.hasOwnProperty.call(chatMap, alias),
+                    });
+                }
+            }
+            return list;
+        },
+        setIdentityMapping: (aliasRaw, targetRaw, scope = 'chat') => {
+            const alias = String(aliasRaw || '').trim();
+            const target = String(targetRaw || '').trim();
+            if (!alias || !target) return { ok: false, error: '请填写完整的原名与目标角色名' };
+            const normScope = scope === 'global' ? 'global' : 'chat';
+            const chatKey = resolveCurrentChatKey();
+            if (normScope === 'global') {
+                settings.customAliases[alias] = target;
+            } else {
+                if (!settings.chatCustomAliases[chatKey] || typeof settings.chatCustomAliases[chatKey] !== 'object') {
+                    settings.chatCustomAliases[chatKey] = {};
+                }
+                settings.chatCustomAliases[chatKey][alias] = target;
+            }
+            saveSettings();
+            // 同步写入共享身份映射总线（气泡 + 状态栏 + Gal 舞台三端共用）
+            const idMap = window.DouluoIdentityMapV3 || window.parent?.DouluoIdentityMapV3;
+            if (typeof idMap?.set === 'function') {
+                idMap.set(alias, target, { scope: normScope, silent: true });
+            } else {
+                const shared = readSharedIdentityStorage();
+                if (normScope === 'global') {
+                    shared.global[alias] = target;
+                } else {
+                    if (!shared.chats[chatKey]) shared.chats[chatKey] = {};
+                    shared.chats[chatKey][alias] = target;
+                }
+                writeSharedIdentityStorage(shared);
+            }
+            // 若在斗罗角色卡中，同步写入当前存档 state.characterAliases 以支持跨卡续档备份
+            if (normScope === 'chat') {
+                try {
+                    const rt = window.DouluoRuntime;
+                    if (typeof rt?.applyManualPatch === 'function') {
+                        Promise.resolve(rt.applyManualPatch({ _manualEdit: true, characterAliasesSet: { [alias]: target } })).catch(() => {});
+                    }
+                } catch {}
+            }
+            syncCustomAliasesToMatcher();
+            try { window.dispatchEvent(new CustomEvent('douluo:identity-map-changed', { detail: { action: 'set', alias, target, scope: normScope, source: 'gal-stage' } })); } catch {}
+            try { window.DouluoRuntime?.getBubbles?.()?.refresh?.(); } catch {}
+            return { ok: true, alias, target, scope: normScope };
+        },
+        removeIdentityMapping: (aliasRaw, scope = 'all') => {
+            const alias = String(aliasRaw || '').trim();
+            if (!alias) return { ok: false };
+            const chatKey = resolveCurrentChatKey();
+            if (scope === 'all' || scope === 'global') {
+                delete settings.customAliases[alias];
+            }
+            if ((scope === 'all' || scope === 'chat') && settings.chatCustomAliases[chatKey]) {
+                delete settings.chatCustomAliases[chatKey][alias];
+                if (!Object.keys(settings.chatCustomAliases[chatKey]).length) delete settings.chatCustomAliases[chatKey];
+            }
+            saveSettings();
+            const idMap = window.DouluoIdentityMapV3 || window.parent?.DouluoIdentityMapV3;
+            if (typeof idMap?.remove === 'function') {
+                idMap.remove(alias, { scope, silent: true });
+            } else {
+                const shared = readSharedIdentityStorage();
+                if (scope === 'all' || scope === 'global') delete shared.global[alias];
+                if ((scope === 'all' || scope === 'chat') && shared.chats[chatKey]) {
+                    delete shared.chats[chatKey][alias];
+                    if (!Object.keys(shared.chats[chatKey]).length) delete shared.chats[chatKey];
+                }
+                writeSharedIdentityStorage(shared);
+            }
+            if (scope === 'all' || scope === 'chat') {
+                try {
+                    const rt = window.DouluoRuntime;
+                    if (typeof rt?.applyManualPatch === 'function') {
+                        Promise.resolve(rt.applyManualPatch({ _manualEdit: true, characterAliasesRemove: [alias] })).catch(() => {});
+                    }
+                } catch {}
+            }
+            syncCustomAliasesToMatcher();
+            try { window.dispatchEvent(new CustomEvent('douluo:identity-map-changed', { detail: { action: 'remove', alias, scope, source: 'gal-stage' } })); } catch {}
+            try { window.DouluoRuntime?.getBubbles?.()?.refresh?.(); } catch {}
+            return { ok: true };
+        },
     };
 
     // 7) Mount the full crystal frosted-glass Gal Stage (ported directly from gal-stage.js)
@@ -474,6 +660,7 @@ export async function mountSillyTavernExtension({ baseUrl } = {}) {
         if (!settings.enabled) return;
         const curCtx = getStContext() || ctx;
         syncProtagonistNames();
+        syncCustomAliasesToMatcher();
         const era = readEffectiveEra(settings, curCtx);
         if (directorState.era !== era) {
             directorState.updateSettings({ era });
@@ -655,6 +842,14 @@ export async function mountSillyTavernExtension({ baseUrl } = {}) {
     bindStEvent(ev.GENERATION_ENDED, onGenEnd);
     bindStEvent(ev.GENERATION_STOPPED, onGenEnd);
     bindStEvent(ev.STREAM_TOKEN_RECEIVED, onStreamToken);
+
+    // 监听来自状态栏 / 对话气泡头像弹窗或外部的映射变更，立即刷新立绘匹配与舞台显示
+    const onIdentityMapChanged = () => {
+        syncCustomAliasesToMatcher();
+        syncFromChat(false);
+    };
+    window.addEventListener('douluo:identity-map-changed', onIdentityMapChanged);
+    cleanups.push(() => window.removeEventListener('douluo:identity-map-changed', onIdentityMapChanged));
 
     // 10) Mount compact SillyTavern Extensions Panel entry (with Check Update & One-Click Update)
     const stPanelContainer = document.getElementById('extensions_settings2')

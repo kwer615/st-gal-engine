@@ -136,11 +136,35 @@ const BG_SYNONYM_BOOSTS = [
 export class AssetMatcher {
     constructor(catalog, options = {}) {
         this.customBaseUrl = String(options.customBaseUrl || '').trim();
+        this.customAliases = {};
+        if (options.customAliases && typeof options.customAliases === 'object') {
+            this.setCustomAliases(options.customAliases);
+        }
         this.packMeta = {
             id: options.packId || 'douluo',
             name: options.packName || '斗罗纪元',
         };
         this.setCatalog(catalog, this.packMeta);
+    }
+
+    setCustomAliases(map = {}) {
+        const next = {};
+        if (map && typeof map === 'object') {
+            for (const [k, v] of Object.entries(map)) {
+                const ck = cleanCharName(k);
+                const cv = cleanCharName(v);
+                if (ck && cv) next[ck] = cv;
+            }
+        }
+        this.customAliases = next;
+    }
+
+    getCustomAliases() {
+        return { ...this.customAliases };
+    }
+
+    listAllCharacterNames() {
+        return [...this._charIndex.keys()].sort((a, b) => a.localeCompare(b, 'zh-Hans-CN'));
     }
 
     setCatalog(catalog, packMeta = null) {
@@ -227,15 +251,63 @@ export class AssetMatcher {
 
     /**
      * Cross-era / cross-scope unified character lookup (zero era wall).
-     * Any character present in ANY scope of the active pack is recognized immediately.
+     * Resolution priority:
+     * 1) User custom alias mapping (explicit override, highest priority)
+     * 2) Exact character match in active catalog
+     * 3) Built-in catalog aliases (e.g. 三眼金猊 / 帝皇瑞兽 -> 王秋儿)
+     * 4) Stripped parenthetical annotation (e.g. 三眼金猊（化形） -> 三眼金猊 -> 王秋儿, preserving （女）)
+     * 5) Live DouluoIdentityMapV3 / state.relationships alias bridge (if mounted on host)
      */
     resolveCharacterPool(rawName, preferredScope = 'auto') {
         const cleaned = cleanCharName(rawName);
         if (!cleaned) return null;
 
+        const stripParen = (s) => (/[（(]女[)）]$/.test(s) ? s : s.replace(/[（(][^）)]{1,14}[）)]$/, '').trim());
+        const stripped = stripParen(cleaned);
         const aliases = this.catalog.aliases || {};
-        const canonical = aliases[cleaned] || cleaned;
-        const record = this._charIndex.get(canonical) || this._charIndex.get(cleaned);
+        const custom = this.customAliases || {};
+
+        const lookupByTarget = (targetName) => {
+            const t = cleanCharName(targetName);
+            if (!t) return null;
+            return this._charIndex.get(t)
+                || (aliases[t] ? this._charIndex.get(aliases[t]) : null)
+                || null;
+        };
+
+        let record = null;
+        // 1) User custom alias mapping (highest priority — can even remap an existing character)
+        const userTarget = custom[cleaned] || (stripped && custom[stripped]) || '';
+        if (userTarget) {
+            const hop2 = (custom[userTarget] && custom[userTarget] !== cleaned) ? custom[userTarget] : userTarget;
+            record = lookupByTarget(hop2) || lookupByTarget(userTarget);
+        }
+        // 2) Exact match in catalog
+        if (!record) record = this._charIndex.get(cleaned) || null;
+        // 3) Built-in catalog alias
+        if (!record && aliases[cleaned]) record = this._charIndex.get(aliases[cleaned]) || null;
+        // 4) Annotation-stripped match (e.g. 三眼金猊（化形）)
+        if (!record && stripped && stripped !== cleaned) {
+            record = this._charIndex.get(stripped)
+                || (aliases[stripped] ? this._charIndex.get(aliases[stripped]) : null)
+                || null;
+        }
+        // 5) Live DouluoIdentityMapV3 / card state relationship aliases fallback
+        if (!record) {
+            try {
+                const idMap = (typeof globalThis !== 'undefined' && globalThis.DouluoIdentityMapV3)
+                    || (typeof window !== 'undefined' && (window.DouluoIdentityMapV3 || window.parent?.DouluoIdentityMapV3))
+                    || null;
+                if (idMap && typeof idMap.resolve === 'function') {
+                    const cardState = (typeof window !== 'undefined' && (window.DouluoRuntime?.getState?.() || window.DouluoStateStore?.loadChatState?.())) || null;
+                    const resolved = idMap.resolve(cleaned, { state: cardState, knownTargets: this._charIndex });
+                    if (resolved?.mapped && resolved.target) {
+                        record = lookupByTarget(resolved.target);
+                    }
+                }
+            } catch {}
+        }
+
         if (!record || !record.entries.length) return null;
 
         const normPref = String(preferredScope || 'auto').trim();

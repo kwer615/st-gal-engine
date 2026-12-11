@@ -783,3 +783,41 @@ test('v1.0.9 regressions: progress fingerprint survives streaming end, exit/re-e
         Object.assign(globalThis, prevGlobals);
     }
 });
+
+test('v1.1.0 character identity & custom alias mapping works for canon pre-names and timeline renames', () => {
+    const matcher = new AssetMatcher(catalog);
+
+    // 1) Built-in canon pre-names / soul-beast true forms auto-resolve cleanly
+    for (const [alias, expected] of [
+        ['三眼金猊', '王秋儿'],
+        ['帝皇瑞兽', '王秋儿'],
+        ['三眼金猊（化形）', '王秋儿'],
+        ['冰碧帝皇蝎', '冰帝'],
+        ['冰天雪女', '雪帝'],
+        ['兽神', '帝天'],
+        ['柔骨魅兔', '小舞'],
+        ['银龙王', '古月娜'],
+        ['魔魂大白鲨', '白秀秀'],
+    ]) {
+        const res = matcher.matchSprite({ character: alias, era: 'D2', mood: '微笑' });
+        assert.equal(res.matched, true, `built-in alias ${alias} must match`);
+        assert.equal(res.character, expected, `built-in alias ${alias} must resolve to ${expected}`);
+    }
+
+    // 2) Arbitrary player-invented timeline rename (e.g. 金儿 -> 王秋儿) via customAliases
+    assert.equal(matcher.matchSprite({ character: '金儿', era: 'D2' }).matched, false, 'unmapped OC name starts unmatched');
+    matcher.setCustomAliases({ '金儿': '王秋儿', '苏婉': '古月' });
+    const mapped1 = matcher.matchSprite({ character: '金儿', era: 'D2', mood: '平静' });
+    assert.equal(mapped1.matched, true, 'custom mapped name 金儿 must match');
+    assert.equal(mapped1.character, '王秋儿', '金儿 must resolve to 王秋儿 sprites');
+    const mapped2 = matcher.matchSprite({ character: '苏婉（少女）', era: 'D3', mood: '微笑' });
+    assert.equal(mapped2.matched, true, 'annotation-stripped custom mapped name 苏婉（少女） must match');
+    assert.equal(mapped2.character, '古月');
+
+    // 3) GalStageState director commands with renamed character place sprite cleanly
+    const state = new GalStageState(matcher, { era: 'D2' });
+    const snap = state.applyMessage('[登场:金儿|位=中|情=微笑]\n【金儿】{“从今天起我就叫金儿了！”}');
+    assert.ok(snap.slots.center, 'renamed character 金儿 must enter center slot');
+    assert.equal(snap.slots.center.match.character, '王秋儿');
+    assert.ok(matcher.listAllCharacterNames().includes('王秋儿'), 'listAllCharacterNames exposes catalog targets');
+});
