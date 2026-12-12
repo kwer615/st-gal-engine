@@ -599,11 +599,13 @@ export async function mountSillyTavernExtension({ baseUrl } = {}) {
     // .dl-bubble-view DOM reference and breaks all avatar/choice click handlers!
     const TAG_DETECT_RX = /[\[【]\s*(?:背景|场景|登场|出场|立绘|表情|神情|换装|服装|穿搭|退场|离场|清场|特写|聚焦|镜效|特效|纪元|时代|bg|char|expr|outfit|hide|clear|focus|fx|era)/i;
     const PARTIAL_TAIL_DETECT_RX = /[\[【][^\]]{0,48}$/;
-    const cleanVisibleChatTags = (streaming = false) => {
+    const cleanVisibleChatTags = (streaming = false, changed = null) => {
         if (!settings.hideDirectorTagsInChat) return;
-        const nodes = document.querySelectorAll('#chat .mes_text');
+        const nodes = changed || document.querySelectorAll('#chat .mes_text');
         if (!nodes || !nodes.length) return;
-        const targets = streaming ? [nodes[nodes.length - 1]] : Array.from(nodes);
+        const startIdx = streaming ? Math.max(0, nodes.length - 1) : 0;
+        const targets = [];
+        for (let i = startIdx; i < nodes.length; i++) targets.push(nodes[i]);
         targets.forEach((node) => {
             if (!node) return;
             const fullTxt = String(node.textContent || '');
@@ -797,7 +799,6 @@ export async function mountSillyTavernExtension({ baseUrl } = {}) {
         if (typeof chunkOrText === 'string' && chunkOrText.length) {
             latestStreamText = chunkOrText;
         }
-        cleanVisibleChatTags(true);
         if (streamTimer) return;
         streamTimer = setTimeout(() => {
             streamTimer = null;
@@ -805,7 +806,7 @@ export async function mountSillyTavernExtension({ baseUrl } = {}) {
             if (stageInst?.isOpen?.()) {
                 syncFromChat(false, { streaming: true, liveStreamText: latestStreamText });
             }
-        }, 90);
+        }, 180);
     };
     cleanups.push(() => {
         if (streamTimer) { clearTimeout(streamTimer); streamTimer = null; }
@@ -837,24 +838,37 @@ export async function mountSillyTavernExtension({ baseUrl } = {}) {
         });
     }
 
-    // Lightweight #chat observer: guarantees raw director tags never flash during streaming
-    // and floor-0 opening frontend stays hidden even if SillyTavern re-renders the DOM.
+    // Lightweight debounced #chat observer (childList only — no per-keystroke characterData storm!):
+    // guarantees raw director tags never flash and floor-0 opening stays hidden without causing global lag.
     const chatRootEl = document.getElementById('chat');
     if (chatRootEl && typeof MutationObserver === 'function') {
-        let obsRaf = 0;
-        const chatObs = new MutationObserver(() => {
-            if (obsRaf) return;
-            obsRaf = requestAnimationFrame(() => {
-                obsRaf = 0;
+        let obsTimer = null;
+        const changed = new Set();
+        const chatObs = new MutationObserver(records => {
+            if (!settings.enabled) return;
+            for (const mutation of records) {
+                const owner = mutation.target.closest?.('.mes_text');
+                if (owner) changed.add(owner);
+                else for (const added of mutation.addedNodes) {
+                    if (added.matches?.('.mes_text')) changed.add(added);
+                    for (const node of added.querySelectorAll?.('.mes_text') || []) changed.add(node);
+                }
+            }
+            if (!changed.size || obsTimer) return;
+            obsTimer = setTimeout(() => {
+                obsTimer = null;
+                const pending = [...changed].filter(node => node.isConnected);
+                changed.clear();
                 if (!settings.enabled) return;
-                cleanVisibleChatTags(isCurrentlyGenerating);
+                cleanVisibleChatTags(false, pending);
                 hideCompletedOpeningFloor();
-            });
+            }, 160);
         });
-        chatObs.observe(chatRootEl, { childList: true, subtree: true, characterData: true });
+        chatObs.observe(chatRootEl, { childList: true, subtree: true });
         cleanups.push(() => {
             try { chatObs.disconnect(); } catch {}
-            if (obsRaf) cancelAnimationFrame(obsRaf);
+            if (obsTimer) clearTimeout(obsTimer);
+            changed.clear();
         });
     }
 
@@ -931,8 +945,9 @@ export async function mountSillyTavernExtension({ baseUrl } = {}) {
                     </div>
                     <div class="dge-st-actions">
                         <button type="button" class="menu_button dge-st-btn" data-dge-st-open>打开 Gal 舞台</button>
-                        <button type="button" class="menu_button dge-st-btn" data-dge-st-check>检测更新</button>
-                        <button type="button" class="menu_button dge-st-btn" data-dge-st-update>一键更新</button>
+                        <button type="button" class="menu_button dge-st-btn" data-dge-st-hotupdate>整卡热更新</button>
+                        <button type="button" class="menu_button dge-st-btn" data-dge-st-check>检测扩展更新</button>
+                        <button type="button" class="menu_button dge-st-btn" data-dge-st-update>一键更新扩展</button>
                     </div>
                     <div class="dge-st-status" data-dge-st-status>悬浮「Gal 舞台」按钮支持自由拖动，全部换装/图包设置在舞台右上角 ⚙ 面板内。</div>
                 </div>
@@ -949,6 +964,15 @@ export async function mountSillyTavernExtension({ baseUrl } = {}) {
         });
         panelRoot.querySelector('[data-dge-st-open]')?.addEventListener('click', () => {
             stageInst?.open?.();
+        });
+        panelRoot.querySelector('[data-dge-st-hotupdate]')?.addEventListener('click', () => {
+            const hu = window.DouluoHotUpdateV3 || window.top?.DouluoHotUpdateV3;
+            if (hu && typeof hu.openModal === 'function') {
+                hu.openModal();
+            } else {
+                const stEl = panelRoot.querySelector('[data-dge-st-status]');
+                if (stEl) stEl.textContent = '请打开「斗罗纪元·四时长卷 v3.0」并启用酒馆助手。旧卡首次使用需先导入带热更新的新版脚本。';
+            }
         });
         panelRoot.querySelector('[data-dge-st-check]')?.addEventListener('click', () => {
             updater.checkUpdate();
