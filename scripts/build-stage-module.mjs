@@ -759,6 +759,22 @@ export function mountGalStage(api, options = {}) {
         'IIFE footer export'
     );
 
+    src = mustReplace(src,
+        '        function open() {\n            isOpen = true;',
+        '        function open() {\n            return options.withSceneRead ? options.withSceneRead(openStage) : openStage();\n        }\n\n        function openStage() {\n            if (!isOpen) options?.beforeOpen?.();\n            isOpen = true;',
+        'Scope card reads to a single stage open'
+    );
+    src = mustReplace(src,
+        '            syncBodyActiveClass(true);\n            syncMobileLandscape(true);',
+        '            syncBodyActiveClass(true);',
+        'Avoid repeated viewport measurement'
+    );
+    src = mustReplace(src,
+        '            if (!isOpen) options?.beforeOpen?.();\n            isOpen = true;',
+        '            if (!isOpen) options?.beforeOpen?.();\n            syncMobileLandscape(true);\n            isOpen = true;',
+        'Measure viewport before opening'
+    );
+
     fs.writeFileSync(OUT_STAGE_PATH, src, 'utf8');
     console.log(`[build-stage-module] Generated ${OUT_STAGE_PATH} (${src.length} chars)`);
 }

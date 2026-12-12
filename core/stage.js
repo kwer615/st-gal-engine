@@ -6928,13 +6928,19 @@ html[data-gal-theme="dark"] textarea::placeholder {
         }
 
         function open() {
+            return options.withSceneRead ? options.withSceneRead(openStage) : openStage();
+        }
+
+        function openStage() {
             if (!isOpen) options?.beforeOpen?.();
+            // Reading viewport/stop-button geometry after unhiding the whole stage
+            // forces a synchronous reflow. refresh() applies the theme before paint.
+            const hostBusy = isHostGeneratingNow();
+            syncMobileLandscape(true);
             isOpen = true;
-            syncThemeAndFont();
             stageEl.classList.add('is-open');
             toggleBtn.classList.add('is-hidden');
             syncBodyActiveClass(true);
-            syncMobileLandscape(true);
             // 重进 Gal 时同步酒馆最新输入框草稿与实时生成状态，绝不重置当前阅读进度
             try {
                 const hostTa = getHostDoc()?.getElementById?.('send_textarea');
@@ -6947,7 +6953,6 @@ html[data-gal-theme="dark"] textarea::placeholder {
             } catch {
                 isSyncingInput = false;
             }
-            const hostBusy = isHostGeneratingNow();
             if (hostBusy !== isGenerating) {
                 setGenerating(hostBusy, hostBusy ? 'AI 正在演绎本幕剧情…' : '');
             }

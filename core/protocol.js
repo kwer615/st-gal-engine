@@ -364,7 +364,7 @@ function parseParams(rawBody, cmdType = '') {
  * Also splits narrative into beat segments interleaved with director commands so a future
  * step-by-step VN clicker can advance beat-by-beat, while batch mode applies all commands cleanly.
  */
-export function parseDirectorMessage(rawText) {
+export function parseDirectorMessage(rawText, { commandsOnly = false } = {}) {
     const text = stripNonProseBlocks(String(rawText || ''), { streaming: true });
     const commands = [];
     const beats = [];
@@ -375,7 +375,7 @@ export function parseDirectorMessage(rawText) {
     DIRECTOR_TAG_RX.lastIndex = 0;
     let m;
     while ((m = DIRECTOR_TAG_RX.exec(text)) !== null) {
-        const chunkBefore = text.slice(lastIndex, m.index).trim();
+        const chunkBefore = !commandsOnly && text.slice(lastIndex, m.index).trim();
         if (chunkBefore) {
             beats.push({
                 commands: pendingCommands,
@@ -392,12 +392,13 @@ export function parseDirectorMessage(rawText) {
             const cmd = buildCommand(type, primary, params, m[0]);
             if (cmd) {
                 commands.push(cmd);
-                pendingCommands.push(cmd);
+                if (!commandsOnly) pendingCommands.push(cmd);
             }
         }
         lastIndex = DIRECTOR_TAG_RX.lastIndex;
     }
 
+    if (commandsOnly) return { commands };
     const tail = text.slice(lastIndex).replace(TRAILING_PARTIAL_TAG_RX, '').trim();
     if (tail || pendingCommands.length) {
         beats.push({

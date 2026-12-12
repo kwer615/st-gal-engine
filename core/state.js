@@ -30,6 +30,7 @@ const DEFAULT_SETTINGS = {
 export class GalStageState {
     constructor(matcher, initialSettings = {}) {
         this.matcher = matcher;
+        this._historyTags = new WeakMap();
         this.settings = { ...DEFAULT_SETTINGS, ...initialSettings };
         this.reset();
     }
@@ -270,11 +271,23 @@ export class GalStageState {
             if (!msg || msg.isUser) continue;
             if (i === lastAssistantIdx) {
                 this.preTurnState = this._captureStageCheckpoint();
+                return this.applyMessage(msg.text || '', { isLatest: true, speakerHint: msg.name || '' });
             }
-            this.applyMessage(msg.text || '', {
-                isLatest: i === lastAssistantIdx,
-                speakerHint: msg.name || '',
-            });
+
+            // Historical turns contribute director commands only. Keep the raw
+            // string by reference, never attach parsed data to a saved message.
+            const source = msg.source && typeof msg.source === 'object' ? msg.source : msg;
+            const raw = String(msg.text || '');
+            let entry = this._historyTags.get(source);
+            if (!entry || entry.raw !== raw) {
+                const commands = /[\[【]/.test(raw)
+                    ? parseDirectorMessage(raw, { commandsOnly: true }).commands : [];
+                entry = { raw, commands };
+                if (source && typeof source === 'object') this._historyTags.set(source, entry);
+            }
+            this.lastCommands = entry.commands;
+            this.lastEffect = '';
+            for (const cmd of entry.commands) this._executeCommand(cmd);
         }
 
         return this.getSnapshot();

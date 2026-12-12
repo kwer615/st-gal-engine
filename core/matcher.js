@@ -152,7 +152,17 @@ export class AssetMatcher {
         this.genderbendProvider = typeof fn === 'function' ? fn : null;
     }
 
+    // Only shared within one synchronous render. Never pin a save between events.
+    withSceneState(state, run) {
+        const previous = this._scene;
+        this._scene = { state, sprites: new Map() };
+        try { return run(); }
+        finally { this._scene = previous; }
+    }
+
     getActiveGenderbendMap(explicitMap = null, cardState = null) {
+        const batch = !explicitMap && !cardState && this._scene;
+        if (batch && batch.gender) return batch.gender;
         const merged = {};
         const absorb = (obj) => {
             if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return;
@@ -176,7 +186,7 @@ export class AssetMatcher {
         // 2) Live DouluoStateStore / DouluoRuntime state.genderbends
         for (const w of wins) {
             try {
-                const st = w?.DouluoRuntime?.getState?.() || w?.DouluoStateStore?.loadChatState?.();
+                const st = this._scene && w === globalThis ? this._scene.state : w?.DouluoRuntime?.getState?.() || w?.DouluoStateStore?.loadChatState?.();
                 if (st?.genderbends) absorb(st.genderbends);
                 if (st?.genderbendMap) absorb(st.genderbendMap);
                 if (st?.flags?.genderbendMap) absorb(st.flags.genderbendMap);
@@ -203,6 +213,7 @@ export class AssetMatcher {
         if (explicitMap && typeof explicitMap === 'object') {
             absorb(explicitMap);
         }
+        if (batch) batch.gender = merged;
         return merged;
     }
 
@@ -249,8 +260,8 @@ export class AssetMatcher {
             || this._charIndex.has(`${cleaned}（女）`)
         );
         if (hasKnownFemVariant) {
-            let st = cardState;
-            if (!st) {
+            let st = cardState || this._scene?.state;
+            if (!st && !this._scene) {
                 try {
                     const w = (typeof window !== 'undefined' && (window.DouluoRuntime ? window : window.parent)) || globalThis;
                     st = w?.DouluoRuntime?.getState?.() || w?.DouluoStateStore?.loadChatState?.() || null;
@@ -310,6 +321,8 @@ export class AssetMatcher {
                 'https://raw.githubusercontent.com/kwer615/douluo/main/',
             ];
         this._charIndex = this._buildCharacterIndex();
+        this._backgroundResults = new Map();
+        this._backgroundInfo = new WeakMap();
     }
 
     getScopes() {
@@ -425,7 +438,7 @@ export class AssetMatcher {
                     || (typeof window !== 'undefined' && (window.DouluoIdentityMapV3 || window.parent?.DouluoIdentityMapV3))
                     || null;
                 if (idMap && typeof idMap.resolve === 'function') {
-                    const cardState = (typeof window !== 'undefined' && (window.DouluoRuntime?.getState?.() || window.DouluoStateStore?.loadChatState?.())) || null;
+                    const cardState = this._scene ? this._scene.state : (typeof window !== 'undefined' && (window.DouluoRuntime?.getState?.() || window.DouluoStateStore?.loadChatState?.())) || null;
                     const resolved = idMap.resolve(cleaned, { state: cardState, knownTargets: this._charIndex });
                     if (resolved?.mapped && resolved.target) {
                         record = lookupByTarget(resolved.target);
@@ -464,6 +477,16 @@ export class AssetMatcher {
      * Deterministic cross-scope sprite selection with full score breakdown.
      */
     matchSprite(query = {}) {
+        // History repeats the same character, position and outfit many times.
+        // Contextual, live queries may contain the whole card, so bypass them.
+        if (!this._scene || query.state || query.genderbendMap || query.text) return this._matchSprite(query);
+        const cache = this._scene.sprites;
+        const key = JSON.stringify(query);
+        if (!cache.has(key)) cache.set(key, this._matchSprite(query));
+        return cache.get(key);
+    }
+
+    _matchSprite(query) {
         const preferredScope = String(query.era || query.scope || 'auto').trim();
         const pool = this.resolveCharacterPool(query.character, preferredScope, {
             genderbend: query.genderbend,
@@ -748,6 +771,22 @@ export class AssetMatcher {
      *   rejecting zero/low matches (never randomly jumping scenes).
      */
     matchBackground(query = {}) {
+        // Cache only short, context-free director requests. URL overrides remain live.
+        if (query.exactPath || query.text || String(query.location || '').length > 160) {
+            return this._matchBackground(query);
+        }
+        const key = JSON.stringify([query.location || '', query.time || '', query.era || query.scope || 'auto']);
+        let found = this._backgroundResults.get(key);
+        if (!found) {
+            found = this._matchBackground(query);
+            if (this._backgroundResults.size >= 128) this._backgroundResults.delete(this._backgroundResults.keys().next().value);
+            this._backgroundResults.set(key, found);
+        }
+        if (!found.matched) return { ...found };
+        return { ...found, entry: { ...found.entry }, urls: this.buildUrls(found.entry.path) };
+    }
+
+    _matchBackground(query) {
         const location = String(query.location || '').trim();
         const canonTime = normalizeTime(query.time || location);
         const rawScope = String(query.era || query.scope || 'auto').trim();
@@ -771,7 +810,7 @@ export class AssetMatcher {
                 ? (scopeKey === 'common' ? 1 : 2)
                 : (scopeKey.toLowerCase() === rawScope.toLowerCase() ? 3 : (scopeKey === 'common' ? 2 : 0));
             for (const bg of list) {
-                candidatePool.push({ ...bg, _poolPriority: priority });
+                candidatePool.push({ bg, priority });
             }
         }
 
@@ -780,9 +819,10 @@ export class AssetMatcher {
         }
 
         if (!location) {
-            const preferred = candidatePool.filter((b) => b._poolPriority >= 1);
+            const preferred = candidatePool.filter((b) => b.priority >= 1);
             const pool = preferred.length ? preferred : candidatePool;
-            const timed = pool.find((b) => !canonTime || b.timeBucket === canonTime) || pool[0];
+            const chosen = pool.find((b) => !canonTime || b.bg.timeBucket === canonTime) || pool[0];
+            const timed = { ...chosen.bg, _poolPriority: chosen.priority };
             return { matched: true, entry: timed, urls: this.buildUrls(timed.path), reason: '默认场景' };
         }
 
@@ -799,12 +839,27 @@ export class AssetMatcher {
         let best = null;
         let bestScore = 0;
 
-        for (const bg of candidatePool) {
+        const locLower = location.toLowerCase();
+        const sortedTokens = tokens.slice().sort((a, b) => b.length - a.length);
+        const applicableBoosts = BG_SYNONYM_BOOSTS.filter((sb) => sb.q.test(location));
+        const specificTerms = [
+            '废墟', '冰原', '冰洋', '极北', '操场', '湖畔', '海神湖', '海神缘', '海神阁',
+            '教室', '食堂', '图书馆', '宿舍', '卧室', '小屋', '出租屋', '小院',
+            '傲来城', '东海学院', '东海城', '红山学院', '血神军团', '魔鬼岛', '升灵台',
+            '万兽台', '龙谷', '深渊', '星斗', '明都', '传灵塔', '唐门', '星罗', '天斗', '天海',
+            '擂台', '斗魂场', '工坊', '锻造', '实验室', '拍卖', '皇宫', '议会', '列车', '街道', '广场', '商业',
+        ].filter((term) => location.includes(term));
+        for (const { bg, priority } of candidatePool) {
             let locScore = 0;
-            const bgLocLower = String(bg.location || '').toLowerCase();
-            const bgDescStr = `${bg.location || ''} ${bg.desc || ''}`;
-            const hay = `${bgLocLower} ${String(bg.desc || '').toLowerCase()} ${(bg.keywords || []).join(' ').toLowerCase()}`;
-            const locLower = location.toLowerCase();
+            let info = this._backgroundInfo.get(bg);
+            if (!info) {
+                const bgLocLower = String(bg.location || '').toLowerCase();
+                const bgDescStr = `${bg.location || ''} ${bg.desc || ''}`;
+                const hay = `${bgLocLower} ${String(bg.desc || '').toLowerCase()} ${(bg.keywords || []).join(' ').toLowerCase()}`;
+                info = { bgLocLower, bgDescStr, hay };
+                this._backgroundInfo.set(bg, info);
+            }
+            const { bgLocLower, bgDescStr, hay } = info;
 
             if (bg.id.toLowerCase() === locLower || bgLocLower === locLower) {
                 locScore += 240;
@@ -823,7 +878,6 @@ export class AssetMatcher {
             // track matched spans in locLower so each distinct semantic chunk contributes fairly.
             const matchedSpans = new Set();
             let tokenBonus = 0;
-            const sortedTokens = tokens.slice().sort((a, b) => b.length - a.length);
             for (const tok of sortedTokens) {
                 if (tok.length < 2) continue;
                 const tokLow = tok.toLowerCase();
@@ -855,30 +909,19 @@ export class AssetMatcher {
             locScore += Math.min(tokenBonus, 240);
 
             // High-specificity landmark & terrain bonuses (prevent generic "史莱克"/"城" from beating "废墟"/"冰原"/"操场"/"湖畔")
-            const specificTerms = [
-                '废墟', '冰原', '冰洋', '极北', '操场', '湖畔', '海神湖', '海神缘', '海神阁',
-                '教室', '食堂', '图书馆', '宿舍', '卧室', '小屋', '出租屋', '小院',
-                '傲来城', '东海学院', '东海城', '红山学院', '血神军团', '魔鬼岛', '升灵台',
-                '万兽台', '龙谷', '深渊', '星斗', '明都', '传灵塔', '唐门', '星罗', '天斗', '天海',
-                '擂台', '斗魂场', '工坊', '锻造', '实验室', '拍卖', '皇宫', '议会', '列车', '街道', '广场', '商业',
-            ];
             for (const term of specificTerms) {
-                if (location.includes(term)) {
-                    if (bgLocLower.includes(term) || hay.includes(term)) {
-                        locScore += 62;
-                    }
-                }
+                if (bgLocLower.includes(term) || hay.includes(term)) locScore += 62;
             }
 
-            for (const sb of BG_SYNONYM_BOOSTS) {
-                if (sb.q.test(location) && sb.b.test(bgDescStr)) {
+            for (const sb of applicableBoosts) {
+                if (sb.b.test(bgDescStr)) {
                     locScore += sb.bonus;
                 }
             }
 
             // Semantic scene category overlap (e.g. 十字路口/城市街头 -> 商业广场/大道/街巷/夜市)
             if (queryGroups.length > 0) {
-                const bgGroups = detectBgSemanticGroups(bgDescStr);
+                const bgGroups = info.groups ??= detectBgSemanticGroups(bgDescStr);
                 let shared = 0;
                 for (const g of queryGroups) {
                     if (bgGroups.includes(g)) shared++;
@@ -900,7 +943,7 @@ export class AssetMatcher {
             }
 
             // Strong Indoor vs Outdoor coherence: never put an indoor bedroom/dorm when query asks for outdoor lakeside/street/plaza/ruins!
-            const bgSpace = detectBgSpaceType(bg);
+            const bgSpace = info.space ??= detectBgSpaceType(bg);
             if (querySpace && bgSpace) {
                 if (querySpace === bgSpace) {
                     totalScore += 42;
@@ -911,9 +954,9 @@ export class AssetMatcher {
 
             // Strong Era fidelity: prefer active era (+95) and common (+40), penalize wrong era (-55)
             // unless the query is explicitly modern/sci-fi and matched a modern/sci-fi backdrop.
-            if (bg._poolPriority === 3) totalScore += 95;
-            else if (bg._poolPriority === 2) totalScore += 40;
-            else if (bg._poolPriority === 0) {
+            if (priority === 3) totalScore += 95;
+            else if (priority === 2) totalScore += 40;
+            else if (priority === 0) {
                 if (isModernOrSciFiQuery && /(?:现代|商业|大道|广场|都市|咖啡|公寓|星际|战舰|舰桥|机甲|列车|实验室)/.test(hay)) {
                     totalScore += 18;
                 } else {
@@ -930,7 +973,7 @@ export class AssetMatcher {
 
             if (totalScore > bestScore) {
                 bestScore = totalScore;
-                best = bg;
+                best = { ...bg, _poolPriority: priority };
             }
         }
 

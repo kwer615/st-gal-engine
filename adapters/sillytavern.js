@@ -74,10 +74,17 @@ function escapeHtml(s) {
         .replace(/"/g, '&quot;');
 }
 
-function readEffectiveEra(settings, ctx) {
+function liveCardState() {
+    try {
+        return window.DouluoRuntime?.getState?.() || window.DouluoStateStore?.getState?.()
+            || window.DouluoStateStore?.loadChatState?.() || null;
+    } catch { return null; }
+}
+
+function readEffectiveEra(settings, ctx, readState = liveCardState) {
     if (settings.era && /^D[1-4]$/i.test(settings.era)) return settings.era.toUpperCase();
     try {
-        const cardState = window.DouluoRuntime?.getState?.() || window.DouluoStateStore?.getState?.();
+        const cardState = readState();
         if (cardState?.era && /^D[1-4]$/i.test(cardState.era)) return cardState.era.toUpperCase();
     } catch {}
     try {
@@ -137,13 +144,24 @@ export async function mountSillyTavernExtension({ baseUrl } = {}) {
         try { ctx.saveSettingsDebounced?.(); } catch {}
     };
 
+    // The card returns a deep copy. One synchronous pass needs one copy, even
+    // when many actors, aliases and beats read it. Never reuse it after a turn.
+    let sceneRead;
+    const readState = () => sceneRead === undefined ? liveCardState() : sceneRead;
+    const withSceneRead = (run) => {
+        if (sceneRead !== undefined) return run();
+        sceneRead = liveCardState();
+        try { return matcher.withSceneState(sceneRead, run); }
+        finally { sceneRead = undefined; }
+    };
+
     const resolveCurrentChatKey = () => {
         try {
             const idMap = window.DouluoIdentityMapV3 || window.parent?.DouluoIdentityMapV3;
             if (typeof idMap?.getChatKey === 'function') return idMap.getChatKey();
         } catch {}
         try {
-            const cid = String(window.DouluoRuntime?.getState?.()?.campaignId || '').trim();
+            const cid = String(readState()?.campaignId || '').trim();
             if (cid) return `cid:${cid}`;
         } catch {}
         const curCtx = getStContext() || ctx;
@@ -186,7 +204,7 @@ export async function mountSillyTavernExtension({ baseUrl } = {}) {
             ...(settings.chatCustomAliases?.[chatKey] || {}),
         };
         try {
-            const cardState = window.DouluoRuntime?.getState?.() || window.DouluoStateStore?.loadChatState?.();
+            const cardState = readState();
             if (cardState?.characterAliases && typeof cardState.characterAliases === 'object') {
                 Object.assign(merged, cardState.characterAliases);
             }
@@ -227,7 +245,7 @@ export async function mountSillyTavernExtension({ baseUrl } = {}) {
             absorb(curCtx?.chatMetadata?.variables?.douluo_genderbend);
         } catch {}
         try {
-            const cardState = window.DouluoRuntime?.getState?.() || window.DouluoStateStore?.loadChatState?.();
+            const cardState = readState();
             absorb(cardState?.genderbends);
             absorb(cardState?.genderbendMap);
             absorb(cardState?.flags?.genderbendMap);
@@ -264,7 +282,7 @@ export async function mountSillyTavernExtension({ baseUrl } = {}) {
         const names = [];
         if (curCtx.name1) names.push(curCtx.name1);
         try {
-            const pName = window.DouluoRuntime?.getState?.()?.player?.name;
+            const pName = readState()?.player?.name;
             if (pName) names.push(pName);
         } catch {}
         directorState.setProtagonistNames(names);
@@ -436,7 +454,7 @@ export async function mountSillyTavernExtension({ baseUrl } = {}) {
                 ...(settings.customAliases || {}),
             };
             try {
-                const cardState = window.DouluoRuntime?.getState?.() || window.DouluoStateStore?.loadChatState?.();
+                const cardState = readState();
                 if (cardState?.characterAliases && typeof cardState.characterAliases === 'object') {
                     Object.assign(chatMap, cardState.characterAliases);
                 }
@@ -543,7 +561,7 @@ export async function mountSillyTavernExtension({ baseUrl } = {}) {
     const runtimeApi = {
         getState: () => {
             try {
-                const s = window.DouluoRuntime?.getState?.() || window.DouluoStateStore?.getState?.();
+                const s = readState();
                 if (s && typeof s === 'object') return s;
             } catch {}
             return { era: directorState.era };
@@ -579,6 +597,7 @@ export async function mountSillyTavernExtension({ baseUrl } = {}) {
         updater,
         settingsBridge,
         isHostGenerating: () => readHostUiGenerating(),
+        withSceneRead,
         beforeOpen: () => prepareStage(),
     });
 
@@ -693,10 +712,13 @@ export async function mountSillyTavernExtension({ baseUrl } = {}) {
             if (!loadOpts.streaming) { hideCompletedOpeningFloor(); cleanVisibleChatTags(false); }
             return;
         }
+        return withSceneRead(() => replayAndRefresh(resetIndex, loadOpts));
+    };
+    const replayAndRefresh = (resetIndex, loadOpts) => {
         const curCtx = getStContext() || ctx;
         syncProtagonistNames();
         syncCustomAliasesToMatcher();
-        const era = readEffectiveEra(settings, curCtx);
+        const era = readEffectiveEra(settings, curCtx, readState);
         if (directorState.era !== era) {
             directorState.updateSettings({ era });
         }
@@ -707,6 +729,7 @@ export async function mountSillyTavernExtension({ baseUrl } = {}) {
         const normalized = chatArr
             .filter((m) => m && !m.is_system)
             .map((m) => ({
+                source: m,
                 isUser: Boolean(m.is_user),
                 name: m.name || '',
                 text: String(m.mes || ''),
