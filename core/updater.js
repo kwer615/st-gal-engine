@@ -1,8 +1,7 @@
 /**
  * GitHub Version Checker & SillyTavern Native Extension Updater
  *
- * Uses SillyTavern's official `/api/extensions/update` endpoint and compares
- * local `manifest.json` against the remote GitHub repository `manifest.json`.
+ * Check Git ancestry through SillyTavern. The public release number stays fixed.
  */
 
 export function compareVersions(a, b) {
@@ -44,55 +43,33 @@ export async function readLocalManifest(baseUrl) {
     }
 }
 
-export async function checkRemoteUpdate({ localVersion = '1.0.0', repoUrl = '' } = {}) {
-    const parsed = parseGitHubRepo(repoUrl);
-    if (!parsed) {
-        return {
-            ok: false,
-            hasUpdate: false,
-            localVersion,
-            remoteVersion: null,
-            error: '未配置有效的 GitHub 仓库地址',
-        };
-    }
-
-    const branches = ['main', 'master'];
-    let lastError = '';
-    for (const branch of branches) {
-        const rawUrl = `https://raw.githubusercontent.com/${parsed.owner}/${parsed.repo}/${branch}/manifest.json?t=${Date.now()}`;
-        try {
-            const res = await fetch(rawUrl, { cache: 'no-store' });
-            if (!res.ok) {
-                lastError = `HTTP ${res.status}`;
-                continue;
+export async function checkRemoteUpdate({ localVersion='1.0', getRequestHeaders } = {}) {
+    const headers = getRequestHeaders?.() || { 'Content-Type':'application/json' };
+    try {
+        for (const global of [false,true]) {
+            const res=await fetch('/api/extensions/version',{
+                method:'POST', headers, body:JSON.stringify({extensionName:'st-gal-engine',global}),
+            });
+            if (res.status===404 && !global) continue;
+            if (!res.ok) throw Error('Git 检查失败 HTTP '+res.status);
+            const git=await res.json();
+            if (!/^(?:https:\/\/github\.com\/|git@github\.com:)kwer615\/st-gal-engine(?:\.git)?\/?$/i.test(git.remoteUrl || '') ||
+                git.currentBranchName!=='main' || !git.currentCommitHash || typeof git.isUpToDate!=='boolean') {
+                throw Error('保留本地扩展，当前来源或分支与官方仓库不同');
             }
-            const manifest = await res.json();
-            const remoteVersion = String(manifest?.version || '').trim();
-            if (!remoteVersion) {
-                lastError = '远端 manifest.json 缺少 version 字段';
-                continue;
-            }
-            return {
-                ok: true,
-                hasUpdate: compareVersions(remoteVersion, localVersion) > 0,
-                localVersion,
-                remoteVersion,
-                branch,
-                repoUrl: `https://github.com/${parsed.owner}/${parsed.repo}`,
-                checkedAt: Date.now(),
-            };
-        } catch (err) {
-            lastError = String(err?.message || err || '网络请求失败');
+            return {ok:true,hasUpdate:!git.isUpToDate,localVersion,remoteVersion:'1.0',global,checkedAt:Date.now()};
         }
-    }
+    } catch (error) {return {ok:false,hasUpdate:false,localVersion,error:error.message};}
+}
 
-    return {
-        ok: false,
-        hasUpdate: false,
-        localVersion,
-        remoteVersion: null,
-        error: lastError || '无法连接 GitHub',
-    };
+export async function pullVerifiedUpdate(info,getRequestHeaders) {
+    if (!info?.ok || !info.hasUpdate) return {ok:!!info?.ok,isUpToDate:!!info?.ok,message:info?.error || '已是最新提交'};
+    const res=await fetch('/api/extensions/update',{method:'POST',headers:getRequestHeaders?.() || {'Content-Type':'application/json'},
+        body:JSON.stringify({extensionName:'st-gal-engine',global:info.global})});
+    if (!res.ok) return {ok:false,message:'扩展更新未完成，已保留本地文件。HTTP '+res.status};
+    const data=await res.json();
+    return {ok:true,isUpToDate:!!data.isUpToDate,shortCommitHash:data.shortCommitHash,
+        message:data.isUpToDate?'已是最新提交':'扩展已更新，刷新页面生效'};
 }
 
 export async function performSillyTavernUpdate({ extensionName, getRequestHeaders } = {}) {

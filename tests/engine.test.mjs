@@ -287,9 +287,37 @@ test('assetsBridge connects 7D matcher + directorState + protagonist default OFF
     assert.match(stageSrc, /data-gal-settings/, 'settings & updater icon must exist in top-right toolbar');
 });
 
+test('fixed Gal release follows Git revisions and rejects a fork or a different branch', async (t) => {
+    const {checkRemoteUpdate, pullVerifiedUpdate} = await import('../core/updater.js');
+    const repo = {remoteUrl:'https://github.com/kwer615/st-gal-engine',currentBranchName:'main',currentCommitHash:'abcdef',isUpToDate:false};
+    const pulls=[];
+    t.mock.method(globalThis,'fetch',async(url,opts)=>{
+        const body=JSON.parse(opts.body);
+        assert.equal(body.extensionName,'st-gal-engine');
+        if (!body.global) return new Response('',{status:404});
+        if (url==='/api/extensions/version') return Response.json(repo);
+        assert.equal(url,'/api/extensions/update');
+        pulls.push(body.global);
+        return Response.json({isUpToDate:false});
+    });
+    const update=await checkRemoteUpdate();
+    assert.equal(update.hasUpdate,true);
+    assert.equal(update.localVersion,update.remoteVersion);
+    assert.ok((await pullVerifiedUpdate(update)).ok);
+    repo.isUpToDate=true;
+    assert.equal((await checkRemoteUpdate()).hasUpdate,false);
+    repo.isUpToDate=false;
+    repo.currentBranchName='experiment';
+    assert.equal((await checkRemoteUpdate()).ok,false);
+    repo.currentBranchName='main';
+    repo.remoteUrl='https://github.com/another/st-gal-engine';
+    assert.equal((await checkRemoteUpdate()).ok,false);
+    assert.deepEqual(pulls,[true]);
+});
+
 test('real ES module entry point import & export contract (index.js -> adapters/sillytavern.js -> core/stage.js)', async () => {
     const manifest = JSON.parse(fs.readFileSync(path.join(EXT_ROOT, 'manifest.json'), 'utf8'));
-    assert.match(manifest.version, /^\d+\.\d+\.\d+$/, 'manifest.version must be valid semver');
+    assert.equal(manifest.version,'1.0','fixed public version');
 
     const entryMod = await import('../index.js');
     assert.equal(typeof entryMod.bootstrap, 'function', 'index.js must export bootstrap()');

@@ -6294,7 +6294,7 @@ html[data-gal-theme="dark"] textarea::placeholder {
             }
             const bridge = options?.settingsBridge || {};
             const curSettings = bridge.getSettings ? bridge.getSettings() : {};
-            const version = bridge.version || '1.2.0';
+            const version = bridge.version || '1.0';
             const packs = options?.registry?.listPacks?.() || [];
             const activePackId = options?.registry?.activePackId || '';
 
@@ -6320,7 +6320,7 @@ html[data-gal-theme="dark"] textarea::placeholder {
             }
 
             const updateLine = latestUpdateInfo?.hasUpdate
-                ? `<div class="dl-gal-s-meta" style="color:#f87171;font-weight:600">发现新版本 v${escapeHtml(latestUpdateInfo.remoteVersion)}（当前 v${escapeHtml(version)}）</div>`
+                ? `<div class="dl-gal-s-meta" style="color:#f87171;font-weight:600">有新的 Git 提交（v${escapeHtml(version)}）</div>`
                 : latestUpdateInfo?.ok
                     ? `<div class="dl-gal-s-meta">已是最新版本（远端 v${escapeHtml(latestUpdateInfo.remoteVersion)}）</div>`
                     : `<div class="dl-gal-s-meta">当前版本 v${escapeHtml(version)}${latestUpdateInfo?.error ? ` · ${escapeHtml(latestUpdateInfo.error)}` : ''}</div>`;
@@ -6928,6 +6928,7 @@ html[data-gal-theme="dark"] textarea::placeholder {
         }
 
         function open() {
+            if (!isOpen) options?.beforeOpen?.();
             isOpen = true;
             syncThemeAndFont();
             stageEl.classList.add('is-open');
@@ -7240,7 +7241,7 @@ html[data-gal-theme="dark"] textarea::placeholder {
                 Promise.resolve(options.updater.checkUpdate()).then((info) => {
                     latestUpdateInfo = info;
                     if (settingsBtn) settingsBtn.classList.toggle('has-update', Boolean(info?.hasUpdate));
-                    renderSettingsDrawer(info?.ok ? (info.hasUpdate ? `检测到新版本 v${info.remoteVersion}` : '当前已是最新版本') : (info?.error || '检测失败'));
+                    renderSettingsDrawer(info?.ok ? (info.hasUpdate ? '检测到新的 Git 提交' : '当前已是最新版本') : (info?.error || '检测失败'));
                 });
                 return;
             }

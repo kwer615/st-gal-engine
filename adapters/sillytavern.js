@@ -17,7 +17,7 @@ import {
     detectExtensionNameFromUrl,
     readLocalManifest,
     checkRemoteUpdate,
-    performSillyTavernUpdate,
+    pullVerifiedUpdate,
 } from '../core/updater.js';
 
 export const EXTENSION_ID = 'douluo-gal-engine';
@@ -104,10 +104,11 @@ export async function mountSillyTavernExtension({ baseUrl } = {}) {
 
     // 1) Load local manifest & built-in structured catalog
     const manifest = (await readLocalManifest(resolvedBaseUrl)) || {
-        version: '1.0.0',
+        version: '1.0',
         homePage: 'https://github.com/kwer615/st-gal-engine',
     };
     const extensionName = detectExtensionNameFromUrl(resolvedBaseUrl, 'third-party/st-gal-engine');
+    const officialInstall = extensionName === 'third-party/st-gal-engine';
 
     const catalogUrl = new URL('./data/catalog.json', resolvedBaseUrl).href;
     const res = await fetch(catalogUrl, { cache: 'no-cache' });
@@ -316,6 +317,7 @@ export async function mountSillyTavernExtension({ baseUrl } = {}) {
     // 5) GitHub Updater bridge
     let updateInfo = null;
     let stageInst = null;
+    let prepareStage = () => {};
     let panelRoot = null;
 
     const refreshPanelUpdateUi = (statusText = '') => {
@@ -325,7 +327,7 @@ export async function mountSillyTavernExtension({ baseUrl } = {}) {
         const upBtn = panelRoot.querySelector('[data-dge-st-update]');
         if (badgeEl) {
             badgeEl.textContent = updateInfo?.hasUpdate
-                ? `v${manifest.version} → 新版 v${updateInfo.remoteVersion}`
+                ? `v${manifest.version} · 有新提交`
                 : `v${manifest.version}`;
             badgeEl.classList.toggle('is-new', Boolean(updateInfo?.hasUpdate));
         }
@@ -339,15 +341,16 @@ export async function mountSillyTavernExtension({ baseUrl } = {}) {
 
     const updater = {
         checkUpdate: async () => {
+            if (!officialInstall) return {ok:false,hasUpdate:false,error:'保留自定义安装目录'};
             const info = await checkRemoteUpdate({
                 localVersion: manifest.version,
-                repoUrl: manifest.homePage,
+                getRequestHeaders: (getStContext() || ctx).getRequestHeaders,
             });
             updateInfo = info;
             stageInst?.setUpdateInfo?.(info);
             refreshPanelUpdateUi(
                 info.ok
-                    ? (info.hasUpdate ? `发现新版本 v${info.remoteVersion}，可点击「一键更新」` : '已是最新版本')
+                    ? (info.hasUpdate ? '发现新的 Git 提交' : '已是最新版本')
                     : (info.error || '更新检测失败')
             );
             return info;
@@ -355,16 +358,9 @@ export async function mountSillyTavernExtension({ baseUrl } = {}) {
         performUpdate: async () => {
             const curCtx = getStContext() || ctx;
             refreshPanelUpdateUi('正在通过酒馆拉取最新更新…');
-            const result = await performSillyTavernUpdate({
-                extensionName,
-                getRequestHeaders: curCtx.getRequestHeaders,
-            });
+            const result = await pullVerifiedUpdate(await updater.checkUpdate(),curCtx.getRequestHeaders);
             refreshPanelUpdateUi(result.message);
-            if (result.ok && !result.isUpToDate) {
-                setTimeout(() => {
-                    try { window.location.reload(); } catch {}
-                }, 900);
-            }
+            if (result.ok && !result.isUpToDate) window.toastr?.info?.('Gal 已更新，刷新一次页面生效。');
             return result;
         },
     };
@@ -583,6 +579,7 @@ export async function mountSillyTavernExtension({ baseUrl } = {}) {
         updater,
         settingsBridge,
         isHostGenerating: () => readHostUiGenerating(),
+        beforeOpen: () => prepareStage(),
     });
 
     if (!settings.enabled) {
@@ -691,6 +688,11 @@ export async function mountSillyTavernExtension({ baseUrl } = {}) {
     // 9) Sync director state & refresh stage from SillyTavern chat events
     const syncFromChat = (resetIndex = true, loadOpts = {}) => {
         if (!settings.enabled) return;
+        if (!loadOpts.opening && !stageInst?.isOpen?.()) {
+            // The hidden director has no consumer. Parse only when opened.
+            if (!loadOpts.streaming) { hideCompletedOpeningFloor(); cleanVisibleChatTags(false); }
+            return;
+        }
         const curCtx = getStContext() || ctx;
         syncProtagonistNames();
         syncCustomAliasesToMatcher();
@@ -728,6 +730,7 @@ export async function mountSillyTavernExtension({ baseUrl } = {}) {
         }
     };
 
+    prepareStage = () => syncFromChat(false,{opening:true});
     const eventSource = ctx.eventSource;
     const ev = ctx.event_types || {};
     const bindStEvent = (eventName, handler) => {
@@ -904,6 +907,7 @@ export async function mountSillyTavernExtension({ baseUrl } = {}) {
     cleanups.push(() => window.removeEventListener('douluo:genderbend-change', onGenderbendOrWorldbookChanged));
     if (ev.WORLDINFO_UPDATED) {
         bindStEvent(ev.WORLDINFO_UPDATED, () => {
+            if (!stageInst?.isOpen?.()) return;
             try {
                 const es = window.DouluoEraSwitch || window.parent?.DouluoEraSwitch;
                 if (typeof es?.getEraStatus === 'function') {
@@ -982,14 +986,35 @@ export async function mountSillyTavernExtension({ baseUrl } = {}) {
         });
     }
 
-    // Initial sync + silent background GitHub update check
     requestAnimationFrame(() => syncFromChat(true));
-    const updateTimer = setTimeout(() => {
-        updater.checkUpdate().catch(() => {});
-    }, 2000);
-    cleanups.push(() => clearTimeout(updateTimer));
+    let checking=false, disposed=false, installed=false, checked=0;
+    const autoUpdate = async () => {
+        if (disposed || installed || checking || document.hidden || isCurrentlyGenerating || readHostUiGenerating() ||
+            stageInst?.isOpen?.() || Date.now()-checked<300000) return;
+        try {
+            if (window.DouluoHotUpdateV3?.loadConfig?.().autoCheckOnBoot === false) return;
+            checking=true;
+            checked=Date.now();
+            const info=await updater.checkUpdate();
+            if (!info?.hasUpdate || disposed || stageInst?.isOpen?.() || readHostUiGenerating()) return;
+            const result=await pullVerifiedUpdate(info,(getStContext() || ctx).getRequestHeaders);
+            if (result.ok) {
+                installed=true;
+                updateInfo={...info,hasUpdate:false};
+                stageInst?.setUpdateInfo?.(updateInfo);
+                refreshPanelUpdateUi(result.message);
+                if (!result.isUpToDate) window.toastr?.info?.('Gal 已更新，刷新一次页面生效。');
+            }
+        } catch { /* offline or not a Git install */ }
+        finally {checking=false;}
+    };
+    const updateTimer=setTimeout(autoUpdate,12500);
+    const periodic=setInterval(autoUpdate,60000);
+    document.addEventListener('visibilitychange',autoUpdate);
+    cleanups.push(()=>{disposed=true;clearTimeout(updateTimer);clearInterval(periodic);document.removeEventListener('visibilitychange',autoUpdate);});
 
     return {
+        version: manifest.version,
         stage: stageInst,
         directorState,
         matcher,
