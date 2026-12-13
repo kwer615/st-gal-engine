@@ -1,11 +1,14 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const EXT_ROOT = path.resolve(__dirname, '..');
 const SOURCE_STAGE_PATH = path.resolve(EXT_ROOT, '../../src/runtime/gal-stage.js');
-const OUT_STAGE_PATH = path.resolve(EXT_ROOT, 'core/stage.js');
+// This one-time importer still starts from the legacy card. The extension now
+// maintains core/stage.js directly. Generate a comparison file, never overwrite it.
+const OUT_STAGE_PATH = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'gal-legacy-')), 'stage.js');
 
 function mustReplace(src, target, replacement, label) {
     const idx = src.indexOf(target);

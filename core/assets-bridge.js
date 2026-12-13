@@ -18,8 +18,12 @@ const MOOD_RULES = [
 
 const USER_SPRITE_META = {
     neutral: { label: '平静 / 默认', hint: '日常、微笑、常服' },
-    happy: { label: '开心 / 得意', hint: '愉悦、自信、大笑' },
-    serious: { label: '认真 / 战斗', hint: '冷静、施法、拔剑' },
+    serious: { label: '认真', hint: '冷静、严肃' },
+    angry: { label: '生气', hint: '愤怒' },
+    battle: { label: '战斗', hint: '迎战' },
+    smug: { label: '得意', hint: '自信' },
+    think: { label: '沉思', hint: '思索' },
+    happy: { label: '开心', hint: '微笑、愉快' },
     surprised: { label: '惊讶 / 警觉', hint: '吃惊、挑眉、微怔' },
     shy: { label: '害羞 / 深情', hint: '脸红、微羞、温柔' },
     sad: { label: '委屈 / 低落', hint: '沉默、失落、受伤' },
@@ -172,21 +176,23 @@ export function createAssetsBridge({ matcher, state, registry }) {
     }
 
     function resolveUserSpriteConfig(cfg, opts = {}) {
-        if (!cfg || !cfg.enabled) return null;
-        if (cfg.mode === 'custom') {
-            const blobUrls = opts.blobUrls || {};
-            const moodKey = String(opts.mood || 'neutral');
-            const ageKey = String(opts.ageStage || '');
-            const url = blobUrls[`mood:${moodKey}`]
-                || cfg.customSprites?.[moodKey]
-                || blobUrls[`age:${ageKey}`]
-                || cfg.ageSprites?.[ageKey]
-                || blobUrls['mood:neutral']
-                || cfg.customSprites?.neutral
-                || Object.values(blobUrls)[0]
-                || '';
-            if (!url) return null;
-            return {
+        if (!cfg?.enabled) return null;
+        if (cfg.mode === 'custom' || cfg.mode === 'auto') {
+            const mood = String(opts.mood || opts.moodHint || 'neutral').toLowerCase();
+            const moodKey = USER_SPRITE_META[mood] ? mood : Object.keys(USER_SPRITE_META).find(k =>
+                USER_SPRITE_META[k].label.split(' / ').includes(mood)) ||
+                ({ 微笑:'happy', 认真:'serious', 愤怒:'angry', 深情:'shy', 低落:'sad', 警觉:'surprised', 战斗:'battle', 思考:'think' })[mood] || 'neutral';
+            const age = String(opts.ageStage || '');
+            const years = Number(age) || parseChineseOrArabicAge(age);
+            const ageKey = years ? (years<=12 ? 'child' : years<=35 ? 'youth' : 'prime')
+                : /child|幼年|儿童/.test(age) ? 'child' : /prime|成年|巅峰|白发/.test(age) ? 'prime'
+                : /youth|少年|青年/.test(age) ? 'youth' : '';
+            const get = (group,key) => opts.blobUrls?.[group+':'+key] ||
+                (group === 'age' ? cfg.ageSprites : cfg.customSprites)?.[key] || '';
+            const legacy = { angry:'serious', battle:'serious', smug:'happy', think:'serious' };
+            const url = (moodKey !== 'neutral' && (get('mood',moodKey) || (legacy[moodKey] && get('mood',legacy[moodKey]))))
+                || (ageKey && get('age',ageKey)) || get('mood','neutral');
+            if (url) return {
                 url,
                 fallbacks: [],
                 framing: cfg.framing || '七分身',
@@ -196,7 +202,7 @@ export function createAssetsBridge({ matcher, state, registry }) {
                 autoMirror: false,
             };
         }
-        if (cfg.mode === 'proxy' && cfg.proxyCharacter) {
+        if (cfg.mode !== 'custom' && cfg.proxyCharacter) {
             return resolveSprite(cfg.proxyCharacter, opts);
         }
         return null;
@@ -282,7 +288,7 @@ export function createAssetsBridge({ matcher, state, registry }) {
         const cat = getCatalog();
         const out = [];
         const seen = new Set();
-        const order = [era, 'D1', 'D2', 'D3', 'D4', 'ai'];
+        const order = new Set([era, ...Object.keys(cat?.sprites || {})]);
         for (const e of order) {
             const group = cat?.sprites?.[e];
             if (!group) continue;
@@ -342,15 +348,15 @@ export function createAssetsBridge({ matcher, state, registry }) {
 
     function matchUserSpriteSlotByFilename(filename) {
         const f = String(filename || '').toLowerCase();
-        if (/happy|smile|笑|开心/.test(f)) return { kind: 'custom', key: 'happy' };
-        if (/serious|battle|angry|战斗|认真|怒/.test(f)) return { kind: 'custom', key: 'serious' };
-        if (/surprise|shock|惊/.test(f)) return { kind: 'custom', key: 'surprised' };
-        if (/shy|blush|羞|红/.test(f)) return { kind: 'custom', key: 'shy' };
-        if (/sad|cry|委屈|哭|伤/.test(f)) return { kind: 'custom', key: 'sad' };
-        if (/child|幼|少/.test(f)) return { kind: 'age', key: 'child' };
-        if (/youth|青年/.test(f)) return { kind: 'age', key: 'youth' };
-        if (/adult|prime|成年|巅峰/.test(f)) return { kind: 'age', key: 'prime' };
-        return { kind: 'custom', key: 'neutral' };
+        const ages = { child:/child|幼年|儿童/, youth:/youth|少年|青年/, prime:/adult|prime|成年|巅峰/ };
+        const moods = {
+            angry:/angry|生气|愤怒/, battle:/battle|战斗/, smug:/smug|得意/, think:/think|沉思|思考/,
+            serious:/serious|严肃|认真/, surprised:/surprise|shock|惊讶|警觉/, shy:/shy|blush|害羞|脸红/,
+            sad:/sad|cry|委屈|哭|受伤|低落/, happy:/happy|smile|微笑|开心/, neutral:/neutral|default|默认|日常|平静|基础/,
+        };
+        for (const [key,re] of Object.entries(ages)) if (re.test(f)) return {kind:'age',key};
+        for (const [key,re] of Object.entries(moods)) if (re.test(f)) return {kind:'custom',key};
+        return null;
     }
 
     return {

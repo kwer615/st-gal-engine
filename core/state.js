@@ -13,6 +13,20 @@
 
 import { parseDirectorMessage, splitNarrativePages } from './protocol.js';
 
+// Turn metadata is a fallback for missing director backgrounds. Use the same
+// grouping for live messages and replay so a previous room cannot pin the next.
+function parseShots(raw, shotsOnly = false) {
+    const result = parseDirectorMessage(raw, { scenes: true, shotsOnly });
+    result.shots = result.beats.map(b=>b.commands).filter(group=>group.length);
+    return result;
+}
+
+const changedLocation = (before, after) => {
+    const normalize = x => String(x || '').replace(/[·\s\-_—/]/g,'');
+    const a = normalize(before), b = normalize(after);
+    return a && b && a!==b && !a.endsWith(b) && !b.endsWith(a);
+};
+
 const DEFAULT_SETTINGS = {
     enabled: true,
     era: 'auto', // 'auto' (cross-era / cross-scope) or any pack-defined scope like 'D1'..'D4'
@@ -42,6 +56,7 @@ export class GalStageState {
         this.hiddenProtagonist = null; // Stored when protagonist is on scene while toggle is OFF
         this.wardrobe = new Map(); // canonicalName -> { outfit, stage, artStyle, exactFile, lockedByUser }
         this.activeSpeaker = '';
+        this.departed = new Set();
         this.focusCharacter = '';
         this.lastEffect = '';
         this.effectSeq = 0;
@@ -71,6 +86,7 @@ export class GalStageState {
             hiddenProtagonist: cloneActor(this.hiddenProtagonist),
             wardrobe: clonedWardrobe,
             activeSpeaker: this.activeSpeaker,
+            departed: [...this.departed],
             focusCharacter: this.focusCharacter,
             hadActivity: Boolean(
                 this.background
@@ -108,6 +124,7 @@ export class GalStageState {
             };
             sim.hiddenProtagonist = base.hiddenProtagonist ? { ...base.hiddenProtagonist } : null;
             sim.activeSpeaker = base.activeSpeaker || '';
+            sim.departed = new Set(base.departed || []);
             sim.focusCharacter = base.focusCharacter || '';
             if (base.wardrobe instanceof Map) {
                 for (const [k, v] of base.wardrobe.entries()) {
@@ -131,24 +148,34 @@ export class GalStageState {
         let hasActivity = Boolean(base?.hadActivity);
         let hasCharActivity = Boolean(
             sim.slots.left || sim.slots.center || sim.slots.right || sim.hiddenProtagonist
+            || beats.some(b => b?.directorCommands?.some(c => ['show', 'hide', 'clear'].includes(c.type)))
         );
         const timeline = new Array(beats.length);
 
         for (let i = 0; i < beats.length; i++) {
             const beat = beats[i];
             const cmds = Array.isArray(beat?.directorCommands) ? beat.directorCommands : [];
+            const scene = beat?.scene;
+            const freshScene = scene && (!i || beat.sceneBreak ||
+                scene.location !== beats[i-1]?.scene?.location || scene.time !== beats[i-1]?.scene?.time);
+            const autoBg = freshScene && scene.location && !cmds.some(c=>c.type==='bg')
+                ? { type:'bg', location:scene.location, time:scene.time || scene.weather, era:scene.era } : null;
             let beatFx = '';
-            if (cmds.length > 0) {
-                hasActivity = true;
-                for (const cmd of cmds) {
-                    if (!cmd) continue;
-                    if (cmd.type === 'fx') {
-                        beatFx = cmd.effect || '震动';
-                    }
-                    if (cmd.type === 'show' || cmd.type === 'hide' || cmd.type === 'clear' || cmd.type === 'outfit' || cmd.type === 'expr' || cmd.type === 'focus') {
-                        hasCharActivity = true;
-                    }
-                    sim._executeCommand(cmd);
+            for (const cmd of cmds) {
+                if (cmd.type === 'fx') beatFx = cmd.effect || '震动';
+                if (['show','hide','clear','outfit','expr','focus'].includes(cmd.type)) hasCharActivity = true;
+            }
+            if (cmds.length) hasActivity = true;
+            sim._applyShot(autoBg ? [autoBg, ...cmds] : cmds);
+            // A missing entrance can be recovered only from a live speaking part.
+            // Never promote a name mentioned in prose, a thought or a remote voice.
+            if (hasCharActivity && beat.kind==='talk' && beat.speaker &&
+                !cmds.some(c=>c.type==='hide' || c.type==='clear') &&
+                !/(?:电话|通讯器|魂导通讯|传音|回忆中|画外音|录音|远程|广播)/.test(beat.speaker+' '+beat.text)) {
+                const name = sim._canonicalName(beat.speaker);
+                if (!sim._isCharacterTracked(name) && !sim.departed.has(name) &&
+                    (beat.isUser || sim.matcher.resolveCharacterPool(name,sim.era))) {
+                    sim._handleShow({character:beat.speaker, isProtagonist:beat.isUser});
                 }
             }
             timeline[i] = {
@@ -280,14 +307,13 @@ export class GalStageState {
             const raw = String(msg.text || '');
             let entry = this._historyTags.get(source);
             if (!entry || entry.raw !== raw) {
-                const commands = /[\[【]/.test(raw)
-                    ? parseDirectorMessage(raw, { commandsOnly: true }).commands : [];
-                entry = { raw, commands };
+                const shots = /[\[【]|<douluo_scene\b/i.test(raw) ? parseShots(raw, true).shots : [];
+                entry = { raw, shots, commands:shots.flat() };
                 if (source && typeof source === 'object') this._historyTags.set(source, entry);
             }
             this.lastCommands = entry.commands;
             this.lastEffect = '';
-            for (const cmd of entry.commands) this._executeCommand(cmd);
+            for (const shot of entry.shots) this._applyShot(shot);
         }
 
         return this.getSnapshot();
@@ -297,15 +323,13 @@ export class GalStageState {
      * Apply one assistant message (supports both finalized and streaming updates).
      */
     applyMessage(rawText, options = {}) {
-        const parsed = parseDirectorMessage(rawText);
+        const parsed = parseShots(rawText);
         this.lastRawText = String(rawText || '');
         this.lastCleanText = parsed.cleanText;
         this.lastCommands = parsed.commands;
         this.lastEffect = '';
 
-        for (const cmd of parsed.commands) {
-            this._executeCommand(cmd);
-        }
+        for (const shot of parsed.shots) this._applyShot(shot);
 
         if (options.isLatest !== false) {
             this.pages = splitNarrativePages(parsed.cleanText);
@@ -357,6 +381,28 @@ export class GalStageState {
         return pool ? pool.record.name : String(rawName || '').trim();
     }
 
+    _applyShot(commands) {
+        if (!commands.length) return;
+        const bg = commands.findLast(c => c.type === 'bg' && !c.fromScene)
+            || commands.findLast(c => c.type === 'bg');
+        const move = changedLocation(this.background?.location, bg?.location);
+        if (move) {
+            // Keep only participants explicitly continued into the new place.
+            const carry = new Set(commands.filter(c=>['expr','outfit','focus','show'].includes(c.type))
+                .map(c=>this._canonicalName(c.character)));
+            for (const slot of ['left','center','right']) {
+                if (!carry.has(this.slots[slot]?.character)) this.slots[slot] = null;
+            }
+            if (!carry.has(this.hiddenProtagonist?.character)) this.hiddenProtagonist = null;
+            this.focusCharacter = this.activeSpeaker = '';
+            this.departed.clear();
+        }
+        for (const cmd of commands) {
+            if (cmd.type === 'bg' && cmd !== bg) continue;
+            this._executeCommand(cmd);
+        }
+    }
+
     _executeCommand(cmd) {
         switch (cmd.type) {
             case 'era':
@@ -377,6 +423,7 @@ export class GalStageState {
                         era: 'auto',
                     });
                 }
+                if (this.background?.lockedByUser) break;
                 if (match.matched) {
                     this.background = {
                         location: cmd.location || match.entry.location,
@@ -385,26 +432,34 @@ export class GalStageState {
                         match,
                     };
                 } else {
+                    if (cmd.location) this.background = { location:cmd.location, time:cmd.time || '', match:null };
                     this.diagnostics.push(match.reason);
                 }
                 break;
             }
 
             case 'clear':
+                for (const actor of [...Object.values(this.slots),this.hiddenProtagonist]) {
+                    if (actor) this.departed.add(actor.character);
+                }
+                this.activeSpeaker = '';
                 this.slots = { left: null, center: null, right: null };
                 this.hiddenProtagonist = null;
                 this.focusCharacter = '';
                 break;
 
             case 'hide': {
-                const canon = this._canonicalName(cmd.character);
-                for (const s of ['left', 'center', 'right']) {
-                    if (this.slots[s]?.character === canon) this.slots[s] = null;
+                for (const name of cmd.character.split('、')) {
+                    const canon = this._canonicalName(name);
+                    const isTarget = a => a && (a.character === canon || (a.isProtagonist && this.isProtagonist(name)));
+                    this.departed.add(canon);
+                    for (const s of ['left','center','right']) {
+                        if (isTarget(this.slots[s])) this.slots[s] = null;
+                    }
+                    if (isTarget(this.hiddenProtagonist)) this.hiddenProtagonist = null;
+                    if (this.focusCharacter === canon) this.focusCharacter = '';
+                    if (this.activeSpeaker === canon) this.activeSpeaker = '';
                 }
-                if (this.hiddenProtagonist?.character === canon) {
-                    this.hiddenProtagonist = null;
-                }
-                if (this.focusCharacter === canon) this.focusCharacter = '';
                 break;
             }
 
@@ -425,15 +480,6 @@ export class GalStageState {
                 const onStage = this._isCharacterTracked(canon);
                 if (onStage) {
                     this._refreshCharacterOnStage(canon, cmd.mood);
-                } else if (this.matcher.resolveCharacterPool(canon, this.era)) {
-                    this._handleShow({
-                        type: 'show',
-                        character: canon,
-                        outfit: cmd.outfit || prev.outfit || '',
-                        stage: cmd.stage || prev.stage || '',
-                        mood: cmd.mood || '',
-                        artStyle: cmd.artStyle || prev.artStyle || '',
-                    });
                 }
                 break;
             }
@@ -443,14 +489,8 @@ export class GalStageState {
                 const onStage = this._isCharacterTracked(canon);
                 if (onStage) {
                     this._refreshCharacterOnStage(canon, cmd.mood);
-                } else if (this.matcher.resolveCharacterPool(canon, this.era)) {
-                    this._handleShow({
-                        type: 'show',
-                        character: canon,
-                        mood: cmd.mood || '',
-                    });
+                    this.activeSpeaker = canon;
                 }
-                this.activeSpeaker = canon;
                 break;
             }
 
@@ -488,7 +528,10 @@ export class GalStageState {
         }
 
         const w = this.wardrobe.get(canon) || {};
-        const desiredSlot = this._chooseSlot(canon, cmd.slot, isProtag);
+        // A hidden protagonist or failed lookup must not move visible actors.
+        if (!isProtag && !this.settings.allowNpcFallback && !this.matcher.resolveCharacterPool(canon,this.era)) return;
+        const desiredSlot = isProtag && !this.settings.showProtagonistSprite
+            ? cmd.slot || 'left' : this._chooseSlot(canon, cmd.slot, isProtag);
 
         const match = this.matcher.matchSprite({
             character: canon,
@@ -533,6 +576,8 @@ export class GalStageState {
             match: effMatch,
         };
 
+        this.departed.delete(canon);
+        this.departed.delete(effName);
         if (isProtag && !this.settings.showProtagonistSprite) {
             // Buffer protagonist cleanly so toggling ON renders immediately!
             this.hiddenProtagonist = actor;

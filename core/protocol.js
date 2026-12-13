@@ -189,6 +189,7 @@ export function stripNonProseBlocks(rawText, { streaming = true, keepStyleTag = 
 
 // Matches both [...] and 【...】 director directives.
 const DIRECTOR_TAG_RX = /[\[【]\s*(背景|场景|BG|登场|立绘|出场|人物|角色|CHAR|表情|神情|EXPR|换装|服装|穿搭|OUTFIT|退场|离场|HIDE|清场|CLEAR|特写|聚焦|FOCUS|镜效|镜头|特效|FX|纪元|时代|ERA)(?:\s*[:：]\s*([^\]】\r\n]*))?\s*[\]】]/gi;
+const DIRECTOR_SCENE_RX = new RegExp(DIRECTOR_TAG_RX.source + '|<douluo_scene\\b([^>]*)>', 'gi');
 
 // Streaming guard: strips an incomplete trailing director tag while tokens arrive,
 // including bare opening bracket `[`, 1-char prefixes (`[背`, `[登`, `[表`...), or HTML-wrapped tail `<p>[背景:史莱克</p>`.
@@ -312,6 +313,10 @@ function parseParams(rawBody, cmdType = '') {
     if (!body) return { primary: '', params: {} };
 
     // Support both pipe (`|` / `｜`) and comma (`,` / `，` / `;` / `；`) delimiters!
+    if (cmdType === 'hide') {
+        const names = body.split(/[、,，|｜;；]/).map(s=>s.trim()).filter(s=>s && !/[=＝]/.test(s));
+        return { primary:names.join('、'), params:{} };
+    }
     const segments = body.split(/[|｜,，;；]/).map((s) => s.trim()).filter(Boolean);
     const params = {};
     let primary = '';
@@ -364,7 +369,7 @@ function parseParams(rawBody, cmdType = '') {
  * Also splits narrative into beat segments interleaved with director commands so a future
  * step-by-step VN clicker can advance beat-by-beat, while batch mode applies all commands cleanly.
  */
-export function parseDirectorMessage(rawText, { commandsOnly = false } = {}) {
+export function parseDirectorMessage(rawText, { commandsOnly = false, scenes = false, shotsOnly = false } = {}) {
     const text = stripNonProseBlocks(String(rawText || ''), { streaming: true });
     const commands = [];
     const beats = [];
@@ -372,18 +377,29 @@ export function parseDirectorMessage(rawText, { commandsOnly = false } = {}) {
     let lastIndex = 0;
     let pendingCommands = [];
 
-    DIRECTOR_TAG_RX.lastIndex = 0;
+    const tokens = scenes ? DIRECTOR_SCENE_RX : DIRECTOR_TAG_RX;
+    tokens.lastIndex = 0;
     let m;
-    while ((m = DIRECTOR_TAG_RX.exec(text)) !== null) {
+    while ((m = tokens.exec(text)) !== null) {
         const chunkBefore = !commandsOnly && text.slice(lastIndex, m.index).trim();
         if (chunkBefore) {
-            beats.push({
+            if (!shotsOnly || pendingCommands.length) beats.push({
                 commands: pendingCommands,
-                text: chunkBefore,
+                text: shotsOnly ? '' : chunkBefore,
             });
             pendingCommands = [];
         }
-
+        lastIndex = tokens.lastIndex;
+        if (m[3] != null) {
+            const value = key => m[3].match(new RegExp('\\b' + key + '\\s*=\\s*["\']([^"\']*)["\']', 'i'))?.[1]?.trim() || '';
+            const location = value('location');
+            if (location) {
+                const cmd = { type:'bg', location, time:value('time') || value('weather'), fromScene:true };
+                commands.push(cmd);
+                if (!commandsOnly) pendingCommands.push(cmd);
+            }
+            continue;
+        }
         const rawHead = String(m[1] || '').trim();
         const headUpper = rawHead.toUpperCase();
         const type = HEAD_TO_TYPE[rawHead] || HEAD_TO_TYPE[headUpper];
@@ -395,10 +411,13 @@ export function parseDirectorMessage(rawText, { commandsOnly = false } = {}) {
                 if (!commandsOnly) pendingCommands.push(cmd);
             }
         }
-        lastIndex = DIRECTOR_TAG_RX.lastIndex;
     }
 
     if (commandsOnly) return { commands };
+    if (shotsOnly) {
+        if (pendingCommands.length) beats.push({ commands: pendingCommands, text:'' });
+        return { commands, beats };
+    }
     const tail = text.slice(lastIndex).replace(TRAILING_PARTIAL_TAG_RX, '').trim();
     if (tail || pendingCommands.length) {
         beats.push({

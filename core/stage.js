@@ -8,6 +8,8 @@
  * 5. 将开局前端无缝嵌入 Gal 舞台内部，提交后自动衔接到首章剧情
  */
 import { stripDirectorTags, stripNonProseBlocks, isCodeOrCssNoise, parseDirectorTag } from './protocol.js';
+import { bindSearch, wardrobeNames, spriteEditorHtml, bindSpriteEditor } from './drawers.js';
+import { normalizeTime } from './matcher.js';
 
 const root = typeof window !== 'undefined' ? window : globalThis;
 let _injectedAssetsBridge = null;
@@ -249,10 +251,10 @@ export function createGalStageEngine() {
                 const tx = db.transaction(USER_SPRITE_DB_STORE, 'readwrite');
                 tx.objectStore(USER_SPRITE_DB_STORE).put(blob, slotKey);
                 tx.oncomplete = () => resolve(true);
-                tx.onerror = () => resolve(false);
+                tx.onabort = tx.onerror = () => resolve(false);
             } catch {
                 resolve(false);
-            }
+            } finally { db.close(); }
         });
     }
 
@@ -264,10 +266,10 @@ export function createGalStageEngine() {
                 const tx = db.transaction(USER_SPRITE_DB_STORE, 'readwrite');
                 tx.objectStore(USER_SPRITE_DB_STORE).delete(slotKey);
                 tx.oncomplete = () => resolve(true);
-                tx.onerror = () => resolve(false);
+                tx.onabort = tx.onerror = () => resolve(false);
             } catch {
                 resolve(false);
-            }
+            } finally { db.close(); }
         });
     }
 
@@ -289,10 +291,10 @@ export function createGalStageEngine() {
                         resolve(out);
                     }
                 };
-                req.onerror = () => resolve({});
+                tx.onabort = req.onerror = () => resolve({});
             } catch {
                 resolve({});
-            }
+            } finally { db.close(); }
         });
     }
 
@@ -854,8 +856,8 @@ export function createGalStageEngine() {
 
         const applySceneTransition = (nextSc, hardBreak = true) => {
             if (!nextSc) return;
-            // 若本楼已有明确 [背景:...] 导演标签且当前已处于导演背景，不允许粗略汇总型 <douluo_scene> 覆盖明确导演背景
-            if (hasDirectorBgTags && !nextSc.fromDirectorBg && currentScene?.fromDirectorBg) {
+            // Only prefer a specific director location over a summary on the same beat.
+            if (!nextSc.fromDirectorBg && pendingDirCmds.some(cmd => cmd.type === 'bg')) {
                 currentScene = {
                     ...currentScene,
                     weather: currentScene.weather || nextSc.weather || '',
@@ -875,7 +877,7 @@ export function createGalStageEngine() {
                 ageHint: nextSc.ageHint || currentScene?.ageHint || '',
                 era: nextSc.era || currentScene?.era || '',
                 filter: nextSc.filter || '',
-                fromDirectorBg: Boolean(nextSc.fromDirectorBg || currentScene?.fromDirectorBg),
+                fromDirectorBg: Boolean(nextSc.fromDirectorBg),
             };
             if (!scene || (nextSc.fromDirectorBg && beats.length === 0)) {
                 scene = Object.assign({}, currentScene);
@@ -946,10 +948,8 @@ export function createGalStageEngine() {
         const flushTrailingDirectorCommands = () => {
             if ((pendingDirCmds.length > 0 || pendingFx) && beats.length > 0) {
                 const lastB = beats[beats.length - 1];
-                if (pendingDirCmds.length > 0) {
-                    lastB.directorCommands = (lastB.directorCommands || []).concat(pendingDirCmds);
-                    pendingDirCmds.length = 0;
-                }
+                // A trailing exit/cut affects the next turn, never the line still being read.
+                pendingDirCmds.length = 0;
                 if (pendingFx && !lastB.fx) {
                     lastB.fx = pendingFx;
                     pendingFx = '';
@@ -1512,11 +1512,15 @@ body.dl-gal-stage-active #chat {
   background-position: center;
   background-repeat: no-repeat;
   opacity: 0;
-  transition: opacity 0.42s ease;
+  transition: opacity .26s ease;
   will-change: opacity;
   transform: translateZ(0);
 }
 #${ROOT_ID} .dl-gal-bg-layer.is-visible { opacity: 1; }
+#${ROOT_ID} .dl-gal-bg-layer::after { content:""; position:absolute; inset:0; pointer-events:none; transition:background-color .24s ease; }
+#${ROOT_ID} .dl-gal-bg-layer[data-light="夜晚"]::after { background-color:rgba(7,17,58,.48); }
+#${ROOT_ID} .dl-gal-bg-layer[data-light="黄昏"]::after { background-color:rgba(179,70,31,.23); }
+#${ROOT_ID} .dl-gal-bg-layer[data-light="清晨"]::after { background-color:rgba(230,242,255,.18); }
 #${ROOT_ID} .dl-gal-vignette {
   position: absolute;
   inset: 0;
@@ -1636,16 +1640,11 @@ body.dl-gal-stage-active #chat {
   transform-origin: center bottom;
   transform: translateX(-50%) translateY(14px) scale(calc(var(--gal-scale, 1) * 0.97));
   opacity: 0;
-  filter: blur(4px);
-  transition: left 0.42s cubic-bezier(0.22, 1, 0.36, 1),
-              opacity 0.44s cubic-bezier(0.22, 1, 0.36, 1),
-              transform 0.42s cubic-bezier(0.22, 1, 0.36, 1),
-              filter 0.34s ease;
+  transition: left .24s ease-out, opacity .2s ease-out, transform .24s ease-out;
 }
 #${ROOT_ID} .dl-gal-actor.is-entered {
   opacity: 1;
   transform: translateX(-50%) translateY(0) scale(var(--gal-scale, 1));
-  filter: blur(0);
 }
 #${ROOT_ID} .dl-gal-actor.is-active {
   z-index: 30;
@@ -1665,10 +1664,7 @@ body.dl-gal-stage-active #chat {
   z-index: 8;
   opacity: 0 !important;
   pointer-events: none;
-  filter: blur(4px) !important;
-  transition: opacity 0.34s cubic-bezier(0.4, 0, 0.2, 1),
-              transform 0.36s cubic-bezier(0.4, 0, 0.2, 1),
-              filter 0.32s ease;
+  transition: opacity .18s ease, transform .2s ease;
   transform: translateX(-50%) translateY(12px) scale(calc(var(--gal-scale, 1) * 0.96)) !important;
 }
 #${ROOT_ID} .dl-gal-actor img {
@@ -1687,11 +1683,10 @@ body.dl-gal-stage-active #chat {
   image-rendering: auto;
   opacity: 0;
   filter: brightness(0.96) saturate(1);
-  transition: opacity 0.32s cubic-bezier(0.22, 1, 0.36, 1),
-              filter 0.28s ease;
+  transition: opacity .2s ease-out;
 }
 #${ROOT_ID} .dl-gal-actor.is-active img.is-shown {
-  filter: brightness(1.07) saturate(1.06) drop-shadow(0 12px 26px rgba(0, 0, 0, 0.36));
+  filter: brightness(1.05) saturate(1.04);
 }
 #${ROOT_ID} .dl-gal-actor.is-dimmed img.is-shown {
   filter: brightness(0.42) saturate(0.68) contrast(0.92);
@@ -1836,7 +1831,7 @@ body.dl-gal-ui-hidden #douluo-floating-hud-root .dl-mascot-wrap {
 /* 融合设置抽屉分段标签 */
 #${ROOT_ID} .dl-gal-s-tabs {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(3,minmax(0,1fr));
   gap: 6px;
   padding: 4px;
   border-radius: 12px;
@@ -1845,7 +1840,7 @@ body.dl-gal-ui-hidden #douluo-floating-hud-root .dl-mascot-wrap {
   margin-bottom: 10px;
 }
 #${ROOT_ID} .dl-gal-s-tab {
-  padding: 7px 10px;
+  padding: 7px 4px;
   border: 1px solid transparent;
   border-radius: 9px;
   background: transparent;
@@ -2254,6 +2249,51 @@ body.dl-gal-ui-hidden #douluo-floating-hud-root .dl-mascot-wrap {
   overflow: hidden;
 }
 #${ROOT_ID} .dl-gal-drawer.is-open { display: flex; }
+#${ROOT_ID} .dl-gal-drawer.is-open { animation:dl-gal-drawer-in .15s ease-out; }
+@keyframes dl-gal-drawer-in { from {opacity:0;transform:translateX(8px)} }
+#${ROOT_ID} .dl-gal-drawer-body { overscroll-behavior:contain; scrollbar-gutter:stable; }
+#${ROOT_ID} .dl-gal-drawer-body > * { flex-shrink:0; min-width:0; }
+#${ROOT_ID} .dl-gal-result-list { display:grid; gap:8px; grid-template-columns:minmax(0,1fr); }
+#${ROOT_ID} .dl-gal-bg-search { position:sticky; top:0; z-index:2; box-sizing:border-box; min-height:40px; font-size:15px; background:color-mix(in srgb,var(--gal-ink) 7%,var(--gal-glass-bg-strong)); }
+#${ROOT_ID} :is(button, input, select, textarea, [data-log-idx]) { touch-action:manipulation; }
+#${ROOT_ID} :is(input, button, select, textarea):focus-visible { outline:2px solid var(--gal-accent); outline-offset:1px; }
+#${ROOT_ID} button:active:not(:disabled) { opacity:.74; }
+#${ROOT_ID} .dl-gal-drawer .dl-gal-w-tag { min-height:32px; font-size:13px; }
+#${ROOT_ID} .dl-portrait { display:grid; gap:13px; font-size:13px; line-height:1.4; }
+#${ROOT_ID} .dl-portrait :is(label,button,section,input,select,div) { min-width:0; box-sizing:border-box; }
+#${ROOT_ID} .dl-portrait [hidden] { display:none !important; }
+#${ROOT_ID} .dl-portrait-top, #${ROOT_ID} .dl-portrait-actions { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+#${ROOT_ID} .dl-portrait-top strong { font-size:16px; overflow-wrap:anywhere; }
+#${ROOT_ID} .dl-portrait-top label { display:flex; align-items:center; gap:7px; flex-shrink:0; cursor:pointer; min-height:36px; }
+#${ROOT_ID} .dl-portrait input[type=checkbox] { width:18px; height:18px; margin:0; accent-color:var(--gal-accent); }
+#${ROOT_ID} .dl-portrait-layout { display:grid; grid-template-columns:minmax(0,1fr) minmax(153px,45%); gap:14px; }
+#${ROOT_ID} .dl-portrait-preview { position:relative; display:grid; place-items:center; overflow:hidden; border:1px solid var(--gal-glass-border); border-radius:14px; background:radial-gradient(ellipse at 50% 37%,rgba(144,177,218,.28),transparent 78%),var(--gal-chip-bg); }
+#${ROOT_ID} .dl-portrait-preview img { position:absolute; top:0; left:0; width:100%; height:calc(100% - 30px); object-fit:contain; }
+#${ROOT_ID} .dl-portrait-preview small { position:absolute; bottom:0; width:100%; text-align:center; padding:8px 0; color:var(--gal-accent); background:var(--gal-chip-bg); font-size:12px; }
+#${ROOT_ID} .dl-portrait-preview span { opacity:.75; padding:6px; text-align:center; }
+#${ROOT_ID} .dl-portrait-groups, #${ROOT_ID} .dl-portrait-tools { display:grid; gap:10px; }
+#${ROOT_ID} .dl-portrait-groups strong { font-weight:500; opacity:.8; font-size:12px; }
+#${ROOT_ID} .dl-portrait-choices { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:4px; margin-top:4px; }
+#${ROOT_ID} .dl-portrait-choices :only-child { grid-column:1/-1; }
+#${ROOT_ID} .dl-portrait .dl-gal-us-mini-btn, #${ROOT_ID} .dl-portrait .dl-gal-us-select, #${ROOT_ID} .dl-portrait .dl-gal-us-input { min-height:35px; padding:6px 8px; font-size:13px; margin:0; }
+#${ROOT_ID} .dl-portrait .dl-portrait-choices button.dl-gal-us-mini-btn { padding-inline:2px; }
+#${ROOT_ID} .dl-portrait :is(button[aria-pressed=true],[data-us-upload]) { background:color-mix(in srgb,var(--gal-accent) 18%,transparent); border-color:var(--gal-accent); color:var(--gal-accent); }
+#${ROOT_ID} .dl-portrait .has-image::after { content:""; display:inline-block; width:5px; height:5px; border-radius:50%; margin:0 0 2px 4px; background:currentColor; }
+#${ROOT_ID} .dl-portrait button:disabled { opacity:.4; cursor:default; }
+#${ROOT_ID} .dl-portrait-actions strong { flex:1; font-size:14px; }
+#${ROOT_ID} .dl-portrait-actions label, #${ROOT_ID} .dl-portrait-actions input { flex:1; }
+#${ROOT_ID} .dl-portrait label select { display:block; width:100%; margin-top:4px !important; }
+#${ROOT_ID} .dl-portrait-tools { padding:10px; border-radius:12px; background:var(--gal-chip-bg); }
+#${ROOT_ID} .dl-portrait [role=status] { color:var(--gal-accent); overflow-wrap:anywhere; }
+#${ROOT_ID} .dl-portrait [role=status]:empty { display:none; }
+@media(min-width:780px) { #${ROOT_ID} .dl-gal-drawer:has(.dl-portrait) { width:min(508px,92vw); } }
+@media(pointer:coarse) {
+  #${ROOT_ID} .dl-gal-drawer :is(.dl-gal-w-tag,.dl-gal-us-mini-btn,.dl-gal-s-tab,.dl-gal-bg-item,.dl-gal-us-select) { min-height:40px; }
+  #${ROOT_ID} .dl-gal-drawer :is(.dl-gal-bg-search,.dl-gal-us-input) { font-size:16px; }
+}
+@media(prefers-reduced-motion:reduce) {
+  #${ROOT_ID} *, #${ROOT_ID} *::before, #${ROOT_ID} *::after { animation:none !important; transition-duration:0s !important; }
+}
 #${ROOT_ID} .dl-gal-drawer-head {
   display: flex;
   align-items: center;
@@ -4033,9 +4073,24 @@ html[data-gal-theme="dark"] textarea::placeholder {
         const turnCast = []; // 预先扫描本轮全体可上场角色，锁死各自相对座位不乱跳
         const actorRecentSlugs = new Map(); // name -> string[] (最近使用过的立绘 slug)
         const imageCache = new Map(); // url -> true (LRU capped)
-        const inFlightImages = new Set(); // 正在加载中的 URL 去重，防止重复创建 Image 抢占带宽
+        const inFlightImages = new Map();
+        const retiringActors = new Map();
+        const reduceMotion = getHostWin()?.matchMedia?.('(prefers-reduced-motion: reduce)');
+        let bgRequest = 0, visibleBg = '', preloadTimer = null;
         let userSpriteCfg = readUserSpriteConfig();
+        if (typeof options?.directorState?.settings?.showProtagonistSprite === 'boolean') {
+            userSpriteCfg.enabled = options.directorState.settings.showProtagonistSprite;
+        }
         const userBlobUrls = {}; // slotKey -> objectURL
+        let selectedPortrait = 'mood:neutral', refreshEditor = null, destroyed = false;
+        const changedSlots = new Set();
+        function refreshPortraitStage() {
+            if (isOpen && beats.length) {
+                const state = getState(api);
+                buildTurnCast(state);
+                renderActorsForBeat(beatIndex,state,beatDirectorTimeline[beatIndex] || null);
+            }
+        }
 
         function getMergedUserSpriteConfig() {
             const customSprites = Object.assign({}, userSpriteCfg.customSprites || {});
@@ -4068,7 +4123,7 @@ html[data-gal-theme="dark"] textarea::placeholder {
             const playerName = isPlaceholderPlayerName(rawPlayerName) ? readHostPersonaName() : rawPlayerName;
             const isGenericLabel = !name || name === '我' || name === '你' || name === '主角' || isPlaceholderPlayerName(name);
             const displayName = isGenericLabel ? (playerName || name || '主角') : name;
-            const playerAgeStage = findCharacterAgeStage(playerName || displayName, state) || String(state?.player?.age || '');
+            const playerAgeStage = state?.player?.ageStage || String(state?.player?.age || '') || findCharacterAgeStage(playerName || displayName, state);
 
             // 1. 优先尝试用户自定义立绘 / 代理角色立绘（方案 B + A）
             if (typeof assets.resolveUserSpriteConfig === 'function') {
@@ -4077,6 +4132,7 @@ html[data-gal-theme="dark"] textarea::placeholder {
                     ageStage: opts?.ageStage || playerAgeStage,
                 }));
                 if (customOrProxy) return customOrProxy;
+                if (cfg.mode !== 'auto') return null;
             }
 
             // 2. 自动模式：用真实玩家名（如 1/2 人称下的 我/你 -> state.player.name）查原作立绘库（方案 A）
@@ -4093,53 +4149,48 @@ html[data-gal-theme="dark"] textarea::placeholder {
 
         // 启动时异步恢复保存在 IndexedDB 的本地主角立绘（不阻塞首屏渲染）
         loadAllUserSpriteBlobs().then((blobs) => {
+            if (destroyed) return;
             let changed = false;
             const hw = getHostWin() || root;
             const URLApi = hw?.URL || URL;
             for (const [k, blob] of Object.entries(blobs || {})) {
-                if (blob && typeof URLApi?.createObjectURL === 'function') {
+                if (!changedSlots.has(k) && blob && typeof URLApi?.createObjectURL === 'function') {
                     userBlobUrls[k] = URLApi.createObjectURL(blob);
                     changed = true;
                 }
             }
-            if (changed && isOpen && beats.length > 0) {
-                buildTurnCast(getState(api));
-                renderBeat(beatIndex, true);
-            }
+            if (changed) { refreshEditor?.(); refreshPortraitStage(); }
         }).catch(() => {});
 
         function preloadImage(url, fallbacks = [], onReady) {
-            if (!url) return;
-            if (imageCache.has(url)) {
-                if (onReady) onReady(url);
+            if (!url || destroyed) return;
+            if (imageCache.has(url)) return onReady?.(imageCache.get(url) === true ? url : imageCache.get(url));
+            const waiting = inFlightImages.get(url);
+            if (waiting) {
+                if (onReady) waiting.push(onReady);
                 return;
             }
-            if (!onReady && inFlightImages.has(url)) return;
             const ImgCtor = getHostWin()?.Image || (typeof Image === 'function' ? Image : null);
-            if (!ImgCtor) {
-                imageCache.set(url, true);
-                if (onReady) onReady(url);
-                return;
-            }
-            inFlightImages.add(url);
+            if (!ImgCtor) return onReady?.(url);
+            const listeners = onReady ? [onReady] : [];
+            inFlightImages.set(url, listeners);
             const img = new ImgCtor();
             img.decoding = 'async';
-            let fbIdx = 0;
-            img.onload = () => {
+            let index = 0;
+            const finish = resolved => {
+                img.onload = img.onerror = null;
                 inFlightImages.delete(url);
-                if (imageCache.size >= 40) {
-                    const first = imageCache.keys().next().value;
-                    imageCache.delete(first);
+                if (destroyed) return;
+                if (resolved) {
+                    if (imageCache.size >= 64) imageCache.delete(imageCache.keys().next().value);
+                    imageCache.set(url, resolved);
                 }
-                imageCache.set(img.src, true);
-                if (onReady) onReady(img.src);
+                for (const notify of listeners) notify(resolved);
             };
+            img.onload = () => finish(img.src);
             img.onerror = () => {
-                if (fbIdx < fallbacks.length) {
-                    img.src = fallbacks[fbIdx++];
-                } else {
-                    inFlightImages.delete(url);
-                }
+                if (index < fallbacks.length) img.src = fallbacks[index++];
+                else finish('');
             };
             img.src = url;
         }
@@ -4162,24 +4213,27 @@ html[data-gal-theme="dark"] textarea::placeholder {
             } catch {}
         }
 
-        function applyBgUrl(url, fallbacks = []) {
+        function applyBgUrl(url, fallbacks = [], time = '', bucket = '') {
             if (!url) return;
-            const applyToLayer = (resolvedUrl) => {
-                const nextLayer = activeBgSlot === 'a' ? bgB : bgA;
-                const prevLayer = activeBgSlot === 'a' ? bgA : bgB;
-                nextLayer.style.backgroundImage = `url("${resolvedUrl}")`;
-                nextLayer.classList.add('is-visible');
-                prevLayer.classList.remove('is-visible');
+            const ticket = ++bgRequest;
+            const when = normalizeTime(time);
+            const light = when === bucket ? '' : when;
+            preloadImage(url, fallbacks, resolved => {
+                if (ticket !== bgRequest || destroyed) return;
+                if (!resolved) { lastBgKey = ''; return; }
+                const prev = activeBgSlot === 'a' ? bgA : bgB;
+                if (resolved === visibleBg) {
+                    prev.dataset.light = light;
+                    return;
+                }
+                const next = activeBgSlot === 'a' ? bgB : bgA;
+                next.style.backgroundImage = `url("${resolved}")`;
+                next.dataset.light = light;
+                next.classList.add('is-visible');
+                prev.classList.remove('is-visible');
                 activeBgSlot = activeBgSlot === 'a' ? 'b' : 'a';
-            };
-            if (imageCache.has(url)) {
-                applyToLayer(url);
-            } else {
-                applyToLayer(url);
-                preloadImage(url, fallbacks, (okUrl) => {
-                    if (okUrl !== url) applyToLayer(okUrl);
-                });
-            }
+                visibleBg = resolved;
+            });
         }
 
         function resolveEffectiveScene(scene, state) {
@@ -4193,13 +4247,12 @@ html[data-gal-theme="dark"] textarea::placeholder {
         function updateBackground(scene, state, force = false, beatDirSnap = null) {
             const assets = getAssets();
             const dMatcher = options?.matcher;
-            if (!assets && !dMatcher) return;
+            if (manualBgSlug || (!assets && !dMatcher)) return;
             const eff = resolveEffectiveScene(scene || lastScene, state);
             const snapBg = beatDirSnap?.background || null;
             const parts = [snapBg?.location || eff.location, snapBg?.time || eff.time, eff.weather].filter(Boolean);
             sceneTextEl.textContent = parts.length ? parts.join(' · ') : '斗罗纪元';
 
-            if (manualBgSlug && !force) return;
             const dState = options?.directorState;
             const hasExplicitBeatBg = Boolean(scene?.fromDirectorBg && scene?.location);
             const snapBgMatch = snapBg?.match?.matched ? snapBg.match : null;
@@ -4213,7 +4266,7 @@ html[data-gal-theme="dark"] textarea::placeholder {
             if (snapBgMatch && snapBgMatch.urls?.length) {
                 const sParts = [snapBg.location || snapBgMatch.entry?.location, snapBg.time || snapBgMatch.entry?.timeBucket].filter(Boolean);
                 if (sParts.length) sceneTextEl.textContent = sParts.join(' · ');
-                applyBgUrl(snapBgMatch.urls[0], snapBgMatch.urls.slice(1));
+                applyBgUrl(snapBgMatch.urls[0], snapBgMatch.urls.slice(1), snapBg.time || eff.time, snapBgMatch.entry?.timeBucket);
                 if (snapBg.filter) triggerStageEffect(snapBg.filter);
                 return;
             }
@@ -4235,7 +4288,7 @@ html[data-gal-theme="dark"] textarea::placeholder {
                 if (beatMatch?.matched && beatMatch.urls?.length) {
                     const bParts = [scene.location, scene.time || beatMatch.entry?.timeBucket].filter(Boolean);
                     if (bParts.length) sceneTextEl.textContent = bParts.join(' · ');
-                    applyBgUrl(beatMatch.urls[0], beatMatch.urls.slice(1));
+                    applyBgUrl(beatMatch.urls[0], beatMatch.urls.slice(1), scene.time || eff.time, beatMatch.entry?.timeBucket);
                     if (scene.filter) triggerStageEffect(scene.filter);
                     return;
                 }
@@ -4245,7 +4298,7 @@ html[data-gal-theme="dark"] textarea::placeholder {
             if (dBg && dBg.matched && dBg.urls?.length) {
                 const dParts = [dState.background.location, dState.background.time].filter(Boolean);
                 if (dParts.length) sceneTextEl.textContent = dParts.join(' · ');
-                applyBgUrl(dBg.urls[0], dBg.urls.slice(1));
+                applyBgUrl(dBg.urls[0], dBg.urls.slice(1), dState.background.time || eff.time, dBg.entry?.timeBucket);
                 return;
             }
 
@@ -4257,7 +4310,7 @@ html[data-gal-theme="dark"] textarea::placeholder {
                     era: eff.era,
                 });
                 if (fallbackMatch?.matched && fallbackMatch.urls?.length) {
-                    applyBgUrl(fallbackMatch.urls[0], fallbackMatch.urls.slice(1));
+                    applyBgUrl(fallbackMatch.urls[0], fallbackMatch.urls.slice(1), eff.time, fallbackMatch.entry?.timeBucket);
                     return;
                 }
             }
@@ -4480,14 +4533,14 @@ html[data-gal-theme="dark"] textarea::placeholder {
 
         function swapImgSmooth(rec, url, fallbacks = [], framing = '') {
             if (!rec || !rec.imgA || !rec.imgB || !url) return;
+            const token = (rec.swapToken || 0) + 1;
+            rec.swapToken = token;
             const activeImg = rec.activeImgSlot === 'b' ? rec.imgB : rec.imgA;
             const standbyImg = rec.activeImgSlot === 'b' ? rec.imgA : rec.imgB;
             if ((activeImg.getAttribute('src') === url || activeImg.src === url) && activeImg.classList.contains('is-shown')) {
                 applyFramingClasses(activeImg, framing);
                 return;
             }
-            const token = (rec.swapToken || 0) + 1;
-            rec.swapToken = token;
 
             const crossfadeTo = (resolved) => {
                 if (rec.swapToken !== token) return;
@@ -4534,7 +4587,7 @@ html[data-gal-theme="dark"] textarea::placeholder {
                 if (fbIdx < fallbacks.length) {
                     loader.src = fallbacks[fbIdx++];
                 } else {
-                    commit(url);
+                    if (rec.swapToken === token) rec.sprite = null;
                 }
             };
             loader.src = url;
@@ -4570,6 +4623,7 @@ html[data-gal-theme="dark"] textarea::placeholder {
          * 流式模式（instant === true）下若 safeHtml 未变则跳过 innerHTML 重写，杜绝重复销毁重建 DOM 节点引起的卡顿。
          */
         function typeBeatHtml(safeHtml, instant = false) {
+            instant = instant || reduceMotion?.matches;
             const nextHtml = safeHtml || '';
             if (instant && typingDone && currentBeatFullHtml === nextHtml) {
                 syncChoicesVisibility();
@@ -4612,6 +4666,7 @@ html[data-gal-theme="dark"] textarea::placeholder {
 
             typingDone = false;
             let revealed = 0;
+            let nodeIndex = 0, completedChars = 0;
             let lastTs = 0;
             const charsPerSec = 42;
 
@@ -4627,16 +4682,13 @@ html[data-gal-theme="dark"] textarea::placeholder {
                 lastTs = ts;
                 revealed = Math.min(totalChars, revealed + Math.max(1, Math.round((dt / 1000) * charsPerSec)));
 
-                let rem = revealed;
-                for (let i = 0; i < textNodes.length; i++) {
-                    const item = textNodes[i];
-                    const targetVal = rem <= 0
-                        ? ''
-                        : (rem >= item.full.length ? item.full : item.full.slice(0, rem));
-                    if (item.node.nodeValue !== targetVal) {
-                        item.node.nodeValue = targetVal;
-                    }
-                    rem = Math.max(0, rem - item.full.length);
+                while (nodeIndex < textNodes.length && revealed > completedChars) {
+                    const { node, full } = textNodes[nodeIndex];
+                    const count = revealed - completedChars;
+                    if (count < full.length) { node.nodeValue = full.slice(0, count); break; }
+                    node.nodeValue = full;
+                    completedChars += full.length;
+                    nodeIndex++;
                 }
 
                 if (revealed >= totalChars) {
@@ -4670,10 +4722,17 @@ html[data-gal-theme="dark"] textarea::placeholder {
         const EXPLICIT_ENTRANCE_RE = /(?:推门(?:而入|进来|走进)|破门而入|从(?:门外|殿外|帐外|窗外|暗处|阴影中|远处|林中|天边|半空|楼梯|走廊)(?:走来|走进|步入|踏入|掠来|落下|现身|走出)|缓步走来|快步走来|迎面走来|款步走来|大步走来|走了进来|走了过来|出现在(?:门口|视野|视线|面前|身前|殿内|房中)|现身于|降临在)/;
         const EXPLICIT_OUTFIT_CHANGE_RE = /(?:换上|换了身|褪去|脱下|披上|穿上|神装加身|斗铠附体|比基尼|泳装|睡衣|睡裙|浴袍|婚纱|晚礼服)/;
 
+        function registerActor(name, rec) {
+            retiringActors.get(name)?.remove();
+            retiringActors.delete(name);
+            actorNodes.set(name, rec);
+        }
+
         function retireActorNode(name, immediate = false) {
             const rec = actorNodes.get(name);
             actorNodes.delete(name);
             actorSeatMap.delete(name);
+            if (rec) rec.swapToken = (rec.swapToken || 0) + 1;
             if (!rec || !rec.el) return;
             if (immediate || !rec.el.parentNode) {
                 try { rec.el.remove(); } catch {}
@@ -4683,9 +4742,11 @@ html[data-gal-theme="dark"] textarea::placeholder {
             rec.el.setAttribute('data-exiting-actor', name);
             rec.el.classList.remove('is-active', 'is-dimmed', 'is-entered');
             rec.el.classList.add('is-exiting');
+            retiringActors.set(name, rec.el);
             setTimeout(() => {
-                try { if (rec.el.parentNode) rec.el.remove(); } catch {}
-            }, 270);
+                if (retiringActors.get(name) === rec.el) retiringActors.delete(name);
+                rec.el.remove();
+            }, 210);
         }
 
         function clearActors(immediate = false) {
@@ -4693,6 +4754,7 @@ html[data-gal-theme="dark"] textarea::placeholder {
             actorSeatMap.clear();
             actorRecentSlugs.clear();
             if (immediate) {
+                retiringActors.clear();
                 actorNodes.clear();
                 actorsEl.innerHTML = '';
                 return;
@@ -4726,13 +4788,12 @@ html[data-gal-theme="dark"] textarea::placeholder {
             );
         }
 
-        function getDirectorResolvedActors(activeSpeaker, beatDirSnap = null, activeIsUser = false) {
+        function getDirectorResolvedActors(activeSpeaker, beatDirSnap = null, activeIsUser = false, liveState = getState(api)) {
             const dState = options?.directorState;
             const dMatcher = options?.matcher;
             if (!beatDirSnap && !dState) return [];
             const snap = beatDirSnap || dState.getSnapshot();
             const era = snap.era || dState?.era || 'D1';
-            const liveState = getState(api);
             const resolvedSlotItems = [];
             for (const slotKey of ['left', 'center', 'right']) {
                 const s = snap.slots?.[slotKey];
@@ -4756,7 +4817,7 @@ html[data-gal-theme="dark"] textarea::placeholder {
                     resolvedSlotItems.push({ slotKey, s, customSp: null, isProtagActor: false });
                 } else if (isProtagActor && !dState?.settings?.showProtagonistSprite) {
                     continue;
-                } else if (isProtagActor && s.match?.matched && s.match.urls?.length && getMergedUserSpriteConfig()?.enabled) {
+                } else if (isProtagActor && s.match?.matched && s.match.urls?.length && userSpriteCfg.mode === 'auto' && userSpriteCfg.enabled) {
                     resolvedSlotItems.push({ slotKey, s, customSp: null, isProtagActor: true });
                 }
             }
@@ -4841,7 +4902,7 @@ html[data-gal-theme="dark"] textarea::placeholder {
 
             // 导演指令优先：本轮有 [登场]/[表情]/[换装]/[清场] 时严格服从导演状态机，绝不扫旁白乱猜角色！
             if (hasActiveDirectorStage()) {
-                const dirActors = getDirectorResolvedActors('');
+                const dirActors = getDirectorResolvedActors('', null, false, state);
                 for (let i = 0; i < dirActors.length; i++) {
                     const a = dirActors[i];
                     turnCast.push({
@@ -5237,6 +5298,13 @@ html[data-gal-theme="dark"] textarea::placeholder {
         }
 
         function preloadUpcomingBeats(fromIdx, state) {
+            clearTimeout(preloadTimer);
+            preloadTimer = setTimeout(() => {
+                if (!destroyed && isOpen) warmUpcomingBeats(fromIdx, state);
+            }, 36);
+        }
+
+        function warmUpcomingBeats(fromIdx, state) {
             const assets = getAssets();
             const era = state?.era || 'D1';
             const end = Math.min(beats.length - 1, fromIdx + 4);
@@ -5292,7 +5360,7 @@ html[data-gal-theme="dark"] textarea::placeholder {
 
             // 导演指令严格优先（按拍时间轴）：本拍仅显示截至本拍生效的 [登场]/[表情]/[换装]/[退场]/[清场]，绝不提前剧透后续拍的角色！
             if (hasActiveDirectorStage(beatDirSnap)) {
-                const dirResolved = getDirectorResolvedActors(activeSpeaker, beatDirSnap, activeIsUser);
+                const dirResolved = getDirectorResolvedActors(activeSpeaker, beatDirSnap, activeIsUser, state);
                 const keepNames = new Set(dirResolved.map((it) => it.name));
                 actorOrder.length = 0;
                 for (const it of dirResolved) actorOrder.push(it.name);
@@ -5373,7 +5441,7 @@ html[data-gal-theme="dark"] textarea::placeholder {
                             lastEra: era,
                             lastGbFp: '',
                         };
-                        actorNodes.set(item.name, rec);
+                        registerActor(item.name, rec);
                         recordActorSlug(item.name, item.sprite.slug);
                         const isCachedOrHeadless = imageCache.has(item.sprite.url)
                             || (imgA.complete && imgA.naturalWidth > 0)
@@ -5641,7 +5709,7 @@ html[data-gal-theme="dark"] textarea::placeholder {
                         lastGbFp: item.gbFp || '',
                         lastWardrobeFp: item.wardrobeFp || '',
                     };
-                    actorNodes.set(item.name, rec);
+                    registerActor(item.name, rec);
                     recordActorSlug(item.name, item.sprite.slug);
                     const isCachedOrHeadless = imageCache.has(item.sprite.url)
                         || (imgA.complete && imgA.naturalWidth > 0)
@@ -5810,22 +5878,18 @@ html[data-gal-theme="dark"] textarea::placeholder {
             const state = getState(api);
             const era = state?.era || 'D1';
             const list = assets ? assets.listBackgrounds(era) : [];
-            const q = String(filterText || '').trim().toLowerCase();
-            const filtered = q ? list.filter((it) => `${it.label} ${it.timeOfDay || ''}`.toLowerCase().includes(q)) : list;
-
-            drawerTitleEl.textContent = `切换场景背景 (${filtered.length})`;
-            const itemsHtml = filtered.slice(0, 80).map((it) => (
-                `<button type="button" class="dl-gal-bg-item" data-bg-url="${escapeHtml(it.url)}" data-bg-slug="${escapeHtml(it.slug)}" data-bg-label="${escapeHtml(it.label)}">${escapeHtml(it.label)}</button>`
-            )).join('');
             drawerBodyEl.innerHTML = `
-              <input type="text" class="dl-gal-bg-search" data-gal-bg-search placeholder="搜索场景关键词（如：史莱克、宿舍、森林、夜晚）…" value="${escapeHtml(filterText)}" />
-              <button type="button" class="dl-gal-bg-item" data-bg-reset="1">↺ 恢复自动跟随剧情场景</button>
-              ${itemsHtml}
-            `;
-            const searchInput = drawerBodyEl.querySelector('[data-gal-bg-search]');
-            if (searchInput) {
-                searchInput.addEventListener('input', (e) => renderBgDrawer(e.target.value));
-            }
+              <input type="search" class="dl-gal-bg-search" data-gal-bg-search aria-label="搜索场景" placeholder="搜索地点、环境或时段" value="${escapeHtml(filterText)}">
+              <button type="button" class="dl-gal-bg-item" data-bg-reset="1">恢复自动跟随剧情场景</button>
+              <div class="dl-gal-result-list" data-bg-results></div>`;
+            const target = drawerBodyEl.querySelector('[data-bg-results]');
+            bindSearch(drawerBodyEl.querySelector('[data-gal-bg-search]'), q => {
+                const words = q.split(/\s+/);
+                const rows = q ? list.filter(it => words.every(w => [it.label,it.timeOfDay,it.desc,it.space].join(' ').toLowerCase().includes(w))) : list;
+                drawerTitleEl.textContent = '切换场景背景 (' + rows.length + ')';
+                target.innerHTML = rows.map(it => `<button type="button" class="dl-gal-bg-item" data-bg-url="${escapeHtml(it.url)}" data-bg-slug="${escapeHtml(it.slug)}" data-bg-label="${escapeHtml(it.label)}">${escapeHtml(it.label)}</button>`).join('') || '<p>没有匹配的场景</p>';
+                drawerBodyEl.scrollTop = 0;
+            });
         }
 
         function renderUserSpriteDrawer(tabsHeaderHtml = '') {
@@ -5834,246 +5898,41 @@ html[data-gal-theme="dark"] textarea::placeholder {
             const era = state?.era || 'D1';
             const playerName = String(state?.player?.name || '主角').trim() || '主角';
             const chars = assets && typeof assets.listSpriteCharacters === 'function' ? assets.listSpriteCharacters(era) : [];
-            const moodMeta = (assets && assets.USER_SPRITE_META) || {
-                neutral: { label: '日常 / 默认', hint: '平静、微笑、常服' },
-                happy: { label: '开心 / 得意', hint: '愉悦、自信' },
-                serious: { label: '严肃 / 战斗', hint: '冷峻、施法、拔剑' },
-                surprised: { label: '惊讶 / 警觉', hint: '吃惊、挑眉' },
-                shy: { label: '害羞 / 微赧', hint: '脸红、微羞' },
-                sad: { label: '低落 / 受伤', hint: '沉默、受伤' },
-            };
-            const merged = getMergedUserSpriteConfig();
-
-            drawerTitleEl.textContent = tabsHeaderHtml
-                ? `Gal 引擎设置 · 主角立绘（${playerName}）`
-                : `主角立绘设置（${playerName}）`;
-            const charOptions = ['<option value="">— 不使用借壳模板 —</option>']
-                .concat(chars.map((c) => `<option value="${escapeHtml(c.name)}"${userSpriteCfg.proxyCharacter === c.name ? ' selected' : ''}>${escapeHtml(c.name)}（${c.bucket} · ${c.count}张差分）</option>`))
-                .join('');
-
-            const ageSlots = [
-                { key: 'child', label: '幼年时期（6~12岁）', placeholder: '粘贴幼年立绘 URL 或点右侧选本地图' },
-                { key: 'youth', label: '青年 / 黑长发时期', placeholder: '粘贴青年立绘 URL 或点右侧选本地图' },
-                { key: 'prime', label: '巅峰 / 白长发时期', placeholder: '粘贴巅峰白发立绘 URL 或点右侧选本地图' },
-            ];
-
-            const ageHtml = ageSlots.map((slot) => {
-                const urlVal = userSpriteCfg.ageSprites?.[slot.key] || '';
-                const previewUrl = merged.ageSprites?.[slot.key] || '';
-                const hasLocal = Boolean(userBlobUrls['age:' + slot.key]);
-                return `
-                  <div class="dl-gal-us-slot">
-                    <div class="dl-gal-us-slot-head">
-                      <span>${escapeHtml(slot.label)}</span>
-                      <div class="dl-gal-us-actions">
-                        ${previewUrl ? `<img class="dl-gal-us-thumb" src="${escapeHtml(previewUrl)}" alt="" />` : ''}
-                        <button type="button" class="dl-gal-us-mini-btn" data-us-upload="age:${slot.key}">${hasLocal ? '换本地图' : '选本地图'}</button>
-                        ${(previewUrl || urlVal) ? `<button type="button" class="dl-gal-us-mini-btn" data-us-clear="age:${slot.key}">清除</button>` : ''}
-                      </div>
-                    </div>
-                    <input type="text" class="dl-gal-us-input" data-us-url="age:${slot.key}" value="${escapeHtml(urlVal)}" placeholder="${escapeHtml(slot.placeholder)}" />
-                  </div>
-                `;
-            }).join('');
-
-            const moodHtml = Object.entries(moodMeta).map(([mk, info]) => {
-                const urlVal = userSpriteCfg.customSprites?.[mk] || '';
-                const previewUrl = merged.customSprites?.[mk] || '';
-                const hasLocal = Boolean(userBlobUrls['mood:' + mk]);
-                return `
-                  <div class="dl-gal-us-slot">
-                    <div class="dl-gal-us-slot-head">
-                      <span>${escapeHtml(info.label)} <small style="opacity:.7">(${escapeHtml(info.hint)})</small></span>
-                      <div class="dl-gal-us-actions">
-                        ${previewUrl ? `<img class="dl-gal-us-thumb" src="${escapeHtml(previewUrl)}" alt="" />` : ''}
-                        <button type="button" class="dl-gal-us-mini-btn" data-us-upload="mood:${mk}">${hasLocal ? '换本地图' : '选本地图'}</button>
-                        ${(previewUrl || urlVal) ? `<button type="button" class="dl-gal-us-mini-btn" data-us-clear="mood:${mk}">清除</button>` : ''}
-                      </div>
-                    </div>
-                    <input type="text" class="dl-gal-us-input" data-us-url="mood:${mk}" value="${escapeHtml(urlVal)}" placeholder="粘贴图床 URL（本地选图会自动存浏览器）" />
-                  </div>
-                `;
-            }).join('');
-
-            drawerBodyEl.innerHTML = `${tabsHeaderHtml}
-              <div class="dl-gal-us-card">
-                <div class="dl-gal-us-row">
-                  <span class="dl-gal-us-title">同屏显示主角立绘</span>
-                  <label style="display:flex;align-items:center;gap:6px;cursor:pointer;">
-                    <input type="checkbox" data-us-enabled ${userSpriteCfg.enabled !== false ? 'checked' : ''} />
-                    <span>${userSpriteCfg.enabled !== false ? '已开启' : '已隐藏'}</span>
-                  </label>
-                </div>
-                <div class="dl-gal-us-hint">
-                  已开启 1/2/3 人称自动映射：即使选第一人称「我」或第二人称「你」，也会自动按 <b>${escapeHtml(playerName)}</b>、年龄段与当前情绪调度立绘。
-                </div>
-              </div>
-
-              <div class="dl-gal-us-card">
-                <div class="dl-gal-us-title">匹配模式 & 景别锚定</div>
-                <select class="dl-gal-us-select" data-us-mode>
-                  <option value="auto"${userSpriteCfg.mode === 'auto' ? ' selected' : ''}>智能优先（自定义立绘 → 借壳模板 → 原作名自动匹配）</option>
-                  <option value="custom"${userSpriteCfg.mode === 'custom' ? ' selected' : ''}>仅使用我的 OC 自定义立绘</option>
-                  <option value="proxy"${userSpriteCfg.mode === 'proxy' ? ' selected' : ''}>仅使用借壳外观模板</option>
-                </select>
-                <div class="dl-gal-us-row">
-                  <span>立绘景别</span>
-                  <select class="dl-gal-us-select" style="width:auto;min-width:130px" data-us-framing>
-                    <option value="半身"${userSpriteCfg.framing === '半身' ? ' selected' : ''}>半身</option>
-                    <option value="七分身"${userSpriteCfg.framing === '七分身' ? ' selected' : ''}>七分身</option>
-                    <option value="全身"${userSpriteCfg.framing === '全身' ? ' selected' : ''}>全身</option>
-                  </select>
-                </div>
-              </div>
-
-              <div class="dl-gal-us-card">
-                <div class="dl-gal-us-title">方案 A：借壳外观模板（零配置全套差分）</div>
-                <div class="dl-gal-us-hint">若暂未上传 OC 立绘，可选一位现有角色借用其全套年代/表情差分：</div>
-                <select class="dl-gal-us-select" data-us-proxy>${charOptions}</select>
-              </div>
-
-              <div class="dl-gal-us-card">
-                <div class="dl-gal-us-title">方案 B-1：OC 分年龄段立绘（幼年 / 青年 / 巅峰）</div>
-                <div class="dl-gal-us-hint">支持本地透明底 PNG/WebP（存入浏览器本地库，不占卡包和聊天体积）或外链 URL：</div>
-                ${ageHtml}
-              </div>
-
-              <div class="dl-gal-us-card">
-                <div class="dl-gal-us-row">
-                  <span class="dl-gal-us-title">方案 B-2：OC 分表情 / 动作差分（9 档情绪自动切图）</span>
-                  <button type="button" class="dl-gal-us-mini-btn" data-us-batch-upload>批量选图自动归位</button>
-                </div>
-                <div class="dl-gal-us-hint">
-                  支持一次多选本地图（文件名含 neutral/happy/shy/angry/sad/surprised/battle/smug/think 或 日常/开心/害羞/愤怒/受伤/惊讶/战斗/得意/沉思 自动归入对应槽位）；未填槽位自动回落至年龄段或日常图。
-                </div>
-                <div class="dl-gal-us-row" style="margin:6px 0 8px;">
-                  <button type="button" class="dl-gal-us-mini-btn" data-us-copy-prompt>复制 AI 跑图专用提示词</button>
-                  <span class="dl-gal-us-hint" data-us-batch-status style="margin:0;"></span>
-                </div>
-                ${moodHtml}
-              </div>
-              <input type="file" accept="image/*" style="display:none" data-us-file-input />
-              <input type="file" accept="image/*" multiple style="display:none" data-us-batch-input />
-            `;
-
-            const commitAndRefresh = () => {
+            drawerTitleEl.textContent = tabsHeaderHtml ? '设置' : '主角立绘';
+            drawerBodyEl.innerHTML = tabsHeaderHtml + spriteEditorHtml(userSpriteCfg, chars, assets?.USER_SPRITE_META || {}, playerName, escapeHtml);
+            const panel = drawerBodyEl.querySelector('.dl-portrait');
+            const groupFor = key => key.startsWith('age:') ? 'ageSprites' : 'customSprites';
+            const idFor = key => key.split(':')[1];
+            const commit = () => {
                 userSpriteCfg = writeUserSpriteConfig(userSpriteCfg);
-                if (beats.length > 0) {
-                    clearActors();
-                    buildTurnCast(getState(api));
-                    renderBeat(beatIndex, true);
-                }
+                refreshPortraitStage();
             };
-
-            const enabledEl = drawerBodyEl.querySelector('[data-us-enabled]');
-            if (enabledEl) {
-                enabledEl.addEventListener('change', () => {
-                    userSpriteCfg.enabled = enabledEl.checked;
-                    options?.settingsBridge?.updateSettings?.({ showProtagonistSprite: enabledEl.checked });
-                    commitAndRefresh();
-                    renderUserSpriteDrawer(tabsHeaderHtml);
-                });
-            }
-            const modeEl = drawerBodyEl.querySelector('[data-us-mode]');
-            if (modeEl) {
-                modeEl.addEventListener('change', () => {
-                    userSpriteCfg.mode = modeEl.value;
-                    commitAndRefresh();
-                });
-            }
-            const framingEl = drawerBodyEl.querySelector('[data-us-framing]');
-            if (framingEl) {
-                framingEl.addEventListener('change', () => {
-                    userSpriteCfg.framing = framingEl.value;
-                    commitAndRefresh();
-                });
-            }
-            const proxyEl = drawerBodyEl.querySelector('[data-us-proxy]');
-            if (proxyEl) {
-                proxyEl.addEventListener('change', () => {
-                    userSpriteCfg.proxyCharacter = proxyEl.value;
-                    commitAndRefresh();
-                });
-            }
-
-            drawerBodyEl.querySelectorAll('[data-us-url]').forEach((inp) => {
-                inp.addEventListener('change', () => {
-                    const key = inp.getAttribute('data-us-url') || '';
-                    const val = inp.value.trim();
-                    if (key.startsWith('age:')) {
-                        userSpriteCfg.ageSprites[key.slice(4)] = val;
-                    } else if (key.startsWith('mood:')) {
-                        userSpriteCfg.customSprites[key.slice(5)] = val;
-                    }
-                    commitAndRefresh();
-                    renderUserSpriteDrawer(tabsHeaderHtml);
-                });
+            refreshEditor = bindSpriteEditor(panel, {
+                initial: selectedPortrait,
+                selected: key => { selectedPortrait = key; },
+                value: key => userSpriteCfg[groupFor(key)]?.[idFor(key)] || userBlobUrls[key] || '',
+                recognize: name => {
+                    const slot = assets?.matchUserSpriteSlotByFilename?.(name);
+                    return slot && (slot.kind === 'age' ? 'age:' : 'mood:') + slot.key;
+                },
+                change: (key,value) => {
+                    userSpriteCfg[key] = value;
+                    if (key === 'enabled') options.settingsBridge?.updateSettings?.({ showProtagonistSprite:value });
+                    commit();
+                },
+                save: async (key,file,src) => {
+                    const prior = userBlobUrls[key];
+                    if (file && !await saveUserSpriteBlob(key,file)) throw Error('浏览器保存失败，原图已保留');
+                    if (!file && prior && !await deleteUserSpriteBlob(key)) throw Error('本地图片未能清除');
+                    changedSlots.add(key);
+                    if (prior) URL.revokeObjectURL(prior);
+                    if (file) userBlobUrls[key] = src;
+                    else delete userBlobUrls[key];
+                    userSpriteCfg[groupFor(key)][idFor(key)] = file ? '' : src;
+                },
+                commit,
             });
-
-            const fileInput = drawerBodyEl.querySelector('[data-us-file-input]');
-            let pendingSlotKey = '';
-            if (fileInput) {
-                fileInput.addEventListener('change', async () => {
-                    const file = fileInput.files && fileInput.files[0];
-                    if (!file || !pendingSlotKey) return;
-                    const ok = await saveUserSpriteBlob(pendingSlotKey, file);
-                    if (ok) {
-                        const hw = getHostWin() || root;
-                        const URLApi = hw?.URL || URL;
-                        if (userBlobUrls[pendingSlotKey] && typeof URLApi?.revokeObjectURL === 'function') {
-                            try { URLApi.revokeObjectURL(userBlobUrls[pendingSlotKey]); } catch {}
-                        }
-                        if (typeof URLApi?.createObjectURL === 'function') {
-                            userBlobUrls[pendingSlotKey] = URLApi.createObjectURL(file);
-                        }
-                        commitAndRefresh();
-                        renderUserSpriteDrawer(tabsHeaderHtml);
-                    }
-                    fileInput.value = '';
-                });
-            }
-
-            const batchInput = drawerBodyEl.querySelector('[data-us-batch-input]');
-            const batchBtn = drawerBodyEl.querySelector('[data-us-batch-upload]');
             const batchStatusEl = drawerBodyEl.querySelector('[data-us-batch-status]');
-            if (batchBtn && batchInput) {
-                batchBtn.addEventListener('click', () => batchInput.click());
-                batchInput.addEventListener('change', async () => {
-                    const files = Array.from(batchInput.files || []);
-                    if (!files.length) return;
-                    const hw = getHostWin() || root;
-                    const URLApi = hw?.URL || URL;
-                    let matched = 0;
-                    for (const file of files) {
-                        const slotMood = assets?.matchUserSpriteSlotByFilename
-                            ? assets.matchUserSpriteSlotByFilename(file.name)
-                            : 'neutral';
-                        const slotKey = 'mood:' + slotMood;
-                        const ok = await saveUserSpriteBlob(slotKey, file);
-                        if (ok) {
-                            if (userBlobUrls[slotKey] && typeof URLApi?.revokeObjectURL === 'function') {
-                                try { URLApi.revokeObjectURL(userBlobUrls[slotKey]); } catch {}
-                            }
-                            if (typeof URLApi?.createObjectURL === 'function') {
-                                userBlobUrls[slotKey] = URLApi.createObjectURL(file);
-                            }
-                            matched++;
-                        }
-                    }
-                    batchInput.value = '';
-                    if (matched > 0) {
-                        userSpriteCfg.enabled = true;
-                        options?.settingsBridge?.updateSettings?.({ showProtagonistSprite: true });
-                        commitAndRefresh();
-                        renderUserSpriteDrawer(tabsHeaderHtml);
-                        const stEl = drawerBodyEl.querySelector('[data-us-batch-status]');
-                        if (stEl) stEl.textContent = `✅ 已自动归位 ${matched} 张差分`;
-                    } else if (batchStatusEl) {
-                        batchStatusEl.textContent = '未识别到有效图片';
-                    }
-                });
-            }
-
             const copyPromptBtn = drawerBodyEl.querySelector('[data-us-copy-prompt]');
             if (copyPromptBtn) {
                 copyPromptBtn.addEventListener('click', async () => {
@@ -6092,33 +5951,10 @@ html[data-gal-theme="dark"] textarea::placeholder {
                             return;
                         }
                     } catch {}
-                    if (batchStatusEl) batchStatusEl.textContent = '请在下方弹窗中复制提示词';
+                    if (batchStatusEl) batchStatusEl.textContent = '浏览器未允许复制，请手动选取：' + pText;
                 });
             }
 
-            drawerBodyEl.querySelectorAll('[data-us-upload]').forEach((btn) => {
-                btn.addEventListener('click', () => {
-                    pendingSlotKey = btn.getAttribute('data-us-upload') || '';
-                    if (fileInput) fileInput.click();
-                });
-            });
-            drawerBodyEl.querySelectorAll('[data-us-clear]').forEach((btn) => {
-                btn.addEventListener('click', async () => {
-                    const key = btn.getAttribute('data-us-clear') || '';
-                    if (!key) return;
-                    await deleteUserSpriteBlob(key);
-                    const hw = getHostWin() || root;
-                    const URLApi = hw?.URL || URL;
-                    if (userBlobUrls[key] && typeof URLApi?.revokeObjectURL === 'function') {
-                        try { URLApi.revokeObjectURL(userBlobUrls[key]); } catch {}
-                    }
-                    delete userBlobUrls[key];
-                    if (key.startsWith('age:')) userSpriteCfg.ageSprites[key.slice(4)] = '';
-                    else if (key.startsWith('mood:')) userSpriteCfg.customSprites[key.slice(5)] = '';
-                    commitAndRefresh();
-                    renderUserSpriteDrawer(tabsHeaderHtml);
-                });
-            });
         }
 
         function renderWardrobeDrawer(filterText = '') {
@@ -6129,26 +5965,16 @@ html[data-gal-theme="dark"] textarea::placeholder {
             drawerTitleEl.textContent = '角色衣橱与换装';
 
             const activeNames = [...actorNodes.keys()];
-            if (dState) {
+            const currentCast = beatDirectorTimeline[beatIndex] || dState;
+            if (currentCast) {
                 for (const s of ['left', 'center', 'right']) {
-                    const n = dState.slots?.[s]?.character || dState.slots?.[s]?.name;
+                    const n = currentCast.slots?.[s]?.character || currentCast.slots?.[s]?.name;
                     if (n && !activeNames.includes(n)) activeNames.push(n);
                 }
             }
 
-            const q = String(filterText || '').trim().toLowerCase();
-            let listNames = activeNames.slice();
-            if (q && dMatcher) {
-                const allChars = getAssets()?.listSpriteCharacters?.(era) || [];
-                for (const c of allChars) {
-                    if (c.name.toLowerCase().includes(q) && !listNames.includes(c.name)) {
-                        listNames.push(c.name);
-                    }
-                    if (listNames.length >= 12) break;
-                }
-            }
-
-            const cardsHtml = listNames.map((name) => {
+            const catalog = getAssets()?.listSpriteCharacters?.(era) || [];
+            const renderCard = name => {
                 const rec = dMatcher?.listCharacterEntries?.(name, era);
                 if (!rec) return '';
                 const ward = dState?.wardrobe?.get(rec.name) || {};
@@ -6158,7 +5984,7 @@ html[data-gal-theme="dark"] textarea::placeholder {
                 const stages = (rec.availableStages || []).map((st) =>
                     `<button type="button" class="dl-gal-w-tag${ward.stage === st ? ' is-active' : ''}" data-w-char="${escapeHtml(rec.name)}" data-w-stage="${escapeHtml(st)}">${escapeHtml(st)}</button>`
                 ).join('');
-                const entries = (rec.entries || []).slice(0, 18).map((en) =>
+                const entries = (rec.entries || []).map((en) =>
                     `<button type="button" class="dl-gal-w-tag${ward.exactFile === en.file ? ' is-active' : ''}" data-w-char="${escapeHtml(rec.name)}" data-w-file="${escapeHtml(en.file)}" title="${escapeHtml(en.desc)}">${escapeHtml(en.period || en.outfits?.[0] || en.file)} · ${escapeHtml(en.moods?.[0] || '')}</button>`
                 ).join('');
                 return `
@@ -6175,7 +6001,7 @@ html[data-gal-theme="dark"] textarea::placeholder {
                     <div class="dl-gal-w-tags">${entries}</div>
                   </div>
                 `;
-            }).filter(Boolean).join('');
+            };
 
             const unmatchedNames = collectUnmatchedCharacters();
             const unmatchedBannerHtml = unmatchedNames.length
@@ -6190,12 +6016,45 @@ html[data-gal-theme="dark"] textarea::placeholder {
                   </div>`;
 
             drawerBodyEl.innerHTML = `
-              <input type="text" class="dl-gal-bg-search" data-gal-wardrobe-search placeholder="搜索角色名换装（如：小舞、唐三、比比东、霍雨浩）…" value="${escapeHtml(filterText)}" />
+              <input type="search" class="dl-gal-bg-search" data-gal-wardrobe-search aria-label="搜索衣橱" placeholder="搜索角色名或别名" value="${escapeHtml(filterText)}">
               ${unmatchedBannerHtml}
-              ${cardsHtml || '<div class="dl-gal-opening-empty">当前场上暂无角色，可在上方搜索任意角色预先锁定服装。</div>'}
-            `;
-            const inp = drawerBodyEl.querySelector('[data-gal-wardrobe-search]');
-            if (inp) inp.addEventListener('input', (e) => renderWardrobeDrawer(e.target.value));
+              <div class="dl-gal-result-list" data-w-results></div>`;
+            const results = drawerBodyEl.querySelector('[data-w-results]');
+            const cards = new Map();
+            const cardFor = name => {
+                if (!cards.has(name)) {
+                    const box = results.ownerDocument.createElement('div');
+                    box.innerHTML = renderCard(name);
+                    if (box.firstElementChild) cards.set(name, box.firstElementChild);
+                    if (cards.size > 18) cards.delete(cards.keys().next().value);
+                }
+                return cards.get(name);
+            };
+            bindSearch(drawerBodyEl.querySelector('[data-gal-wardrobe-search]'), q => {
+                const names = wardrobeNames(dMatcher, era, catalog, activeNames, q);
+                let limit = 6;
+                const render = () => {
+                    const visible = names.slice(0,limit).map(cardFor).filter(Boolean);
+                    results.replaceChildren(...visible);
+                    if (!visible.length) results.innerHTML = q ? '<p>找不到这个角色，请尝试本名或别名。</p>' : '<p>当前无人登场，搜索角色可提前换装。</p>';
+                    if (names.length > limit) {
+                        const more = results.ownerDocument.createElement('button');
+                        more.type = 'button';
+                        more.className = 'dl-gal-w-tag';
+                        more.textContent = '显示更多角色（' + limit + '/' + names.length + '）';
+                        more.onclick = () => { limit += 6; render(); };
+                        results.appendChild(more);
+                    }
+                };
+                results.redraw = name => {
+                    const old = cards.get(name);
+                    cards.delete(name);
+                    if (old?.parentNode === results) old.replaceWith(cardFor(name));
+                    else render();
+                };
+                render();
+                drawerBodyEl.scrollTop = 0;
+            });
         }
 
         function collectUnmatchedCharacters() {
@@ -6298,7 +6157,7 @@ html[data-gal-theme="dark"] textarea::placeholder {
             const packs = options?.registry?.listPacks?.() || [];
             const activePackId = options?.registry?.activePackId || '';
 
-            drawerTitleEl.textContent = `设置与映射 (v${version})`;
+            drawerTitleEl.textContent = '设置';
 
             const tabsHtml = `
               <div class="dl-gal-s-tabs" role="tablist">
@@ -6310,12 +6169,12 @@ html[data-gal-theme="dark"] textarea::placeholder {
 
             if (settingsTab === 'protagonist') {
                 renderUserSpriteDrawer(tabsHtml);
-                drawerTitleEl.textContent = `设置与映射 (v${version})`;
+                drawerTitleEl.textContent = '设置';
                 return;
             }
             if (settingsTab === 'aliases') {
                 renderAliasMappingTab(tabsHtml, statusMessage, prefillAlias);
-                drawerTitleEl.textContent = `设置与映射 (v${version})`;
+                drawerTitleEl.textContent = '设置';
                 return;
             }
 
@@ -7134,7 +6993,7 @@ html[data-gal-theme="dark"] textarea::placeholder {
             if (resetBtn) {
                 manualBgSlug = '';
                 lastBgKey = '';
-                updateBackground(lastScene, getState(api), true);
+                updateBackground(beats[beatIndex]?.scene || lastScene, getState(api), true, beatDirectorTimeline[beatIndex]);
                 return;
             }
             const bgItem = e.target.closest?.('[data-bg-url]');
@@ -7156,9 +7015,9 @@ html[data-gal-theme="dark"] textarea::placeholder {
                 }
                 if (beats.length > 0) {
                     rebuildBeatDirectorTimeline(stateNow);
-                    renderBeat(beatIndex, true);
+                renderActorsForBeat(beatIndex, stateNow, beatDirectorTimeline[beatIndex]);
                 }
-                renderWardrobeDrawer(drawerBodyEl.querySelector('[data-gal-wardrobe-search]')?.value || '');
+                drawerBodyEl.querySelector('[data-w-results]')?.redraw?.(canonTarget);
             };
             const wOutfit = e.target.closest?.('[data-w-outfit]');
             if (wOutfit && options?.directorState) {
@@ -7301,8 +7160,7 @@ html[data-gal-theme="dark"] textarea::placeholder {
                 const on = Boolean(e.target.checked);
                 userSpriteCfg = writeUserSpriteConfig({ ...userSpriteCfg, enabled: on });
                 options?.settingsBridge?.updateSettings?.({ showProtagonistSprite: on });
-                clearActors(true);
-                if (beats.length > 0) { buildTurnCast(getState(api)); renderBeat(beatIndex, true); }
+                refreshPortraitStage();
                 return;
             }
             if (e.target.matches?.('[data-s-toggle-prompt]')) {
@@ -7317,7 +7175,7 @@ html[data-gal-theme="dark"] textarea::placeholder {
         let isSyncingInput = false;
         let lastSubmitTs = 0;
         let genStartWatchdog = null;
-        let pointerDownInUi = false;
+        let pointerDownInUi = false, tapStart = null;
 
         function clearGenStartWatchdog() {
             if (genStartWatchdog) {
@@ -7407,6 +7265,12 @@ html[data-gal-theme="dark"] textarea::placeholder {
         });
         stageEl.addEventListener('pointerdown', (e) => {
             pointerDownInUi = Boolean(e.target.closest?.('.dl-gal-topbar, .dl-gal-inputbar, .dl-gal-choices, .dl-gal-drawer, .dl-gal-opening-layer, .dl-gal-tip-pop, button, a, input, textarea, select, label, [data-tip]'));
+            tapStart = !pointerDownInUi && e.isPrimary !== false ? { id:e.pointerId, x:e.clientX, y:e.clientY } : null;
+        });
+        stageEl.addEventListener('pointercancel', () => { tapStart = null; pointerDownInUi = true; });
+        stageEl.addEventListener('pointerup', e => {
+            if (tapStart && (tapStart.id !== e.pointerId || Math.hypot(tapStart.x-e.clientX, tapStart.y-e.clientY) > 10)) pointerDownInUi = true;
+            tapStart = null;
         });
         stageEl.addEventListener('click', (e) => {
             if (pointerDownInUi) {
@@ -7936,6 +7800,13 @@ html[data-gal-theme="dark"] textarea::placeholder {
                 beatIndex = 0;
                 pendingNewTurnBaselineIndex = -1;
                 lastScene = null;
+                ++bgRequest;
+                manualBgSlug = visibleBg = lastBgKey = '';
+                clearTimeout(preloadTimer);
+                for (const layer of [bgA,bgB]) {
+                    layer.classList.remove('is-visible');
+                    layer.style.backgroundImage = '';
+                }
                 rerollBaselineFp = '';
                 sceneOutfitMap.clear();
                 beats = [];
@@ -7967,6 +7838,10 @@ html[data-gal-theme="dark"] textarea::placeholder {
             },
             getState: () => ({ isOpen, isOpeningOpen, beatIndex, totalBeats: beats.length, theme: currentTheme }),
             destroy: () => {
+                destroyed = true;
+                clearTimeout(preloadTimer);
+                inFlightImages.clear();
+                for (const url of Object.values(userBlobUrls)) URL.revokeObjectURL(url);
                 cancelAuto();
                 stopTyping();
                 clearGenStartWatchdog();

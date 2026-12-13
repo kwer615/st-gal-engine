@@ -67,9 +67,26 @@ function normalizeOutfit(raw) {
     return s;
 }
 
-function normalizeTime(raw) {
+// Match the room before the surrounding campus/city, including generic interiors.
+const ROOM_TYPES = [
+    [/医务室|病房|诊所|医院|医疗室/, /医务室|病房|医院|医疗室/],
+    [/客房|卧房|卧室|套房/, /卧室|卧房|客房|套房/],
+    [/宿舍|寝室/, /宿舍|寝室/],
+    [/教室|课堂|讲堂/, /教室|课堂|讲堂/],
+    [/食堂|餐厅/, /食堂|餐厅/],
+    [/图书馆|藏书室/, /图书馆|藏书室/],
+    [/街道|街头|主街|商业街/, /街道|街区|商业大道|街巷|主街|商业街/],
+];
+
+export function normalizeTime(raw) {
     const s = String(raw || '').trim();
     if (!s) return '';
+    const clock = s.match(/(?:^|[^\d])([01]?\d|2[0-3])[:：][0-5]\d(?!\d)/);
+    if (clock) {
+        const h = Number(clock[1]);
+        return h < 5 || h >= 19 ? '夜晚' : h < 9 ? '清晨' : h < 17 ? '日间' : '黄昏';
+    }
+    if (/凌晨/.test(s)) return '夜晚';
     for (const [canon, words] of Object.entries(TIME_SYNONYMS)) {
         if (s === canon || words.some((w) => s.includes(w))) return canon;
     }
@@ -836,6 +853,8 @@ export class AssetMatcher {
         const queryGroups = detectBgSemanticGroups(location);
         const isModernOrSciFiQuery = /(?:现代|都市|城市|十字路口|马路|高楼|霓虹|街区|商业广场|商业街|商业大道|咖啡厅|公寓|地铁|公交|红绿灯|星际|战舰|舰桥|太空|机甲|飞船|联邦|列车|高铁)/.test(location);
         const querySpace = detectSpaceType(location);
+        const room = !/(门口|门外|窗外|走廊|楼下|楼顶|外面|外)$/.test(leafSegment)
+            && ROOM_TYPES.find(([intent]) => intent.test(leafSegment))?.[1];
         let best = null;
         let bestScore = 0;
 
@@ -931,6 +950,17 @@ export class AssetMatcher {
                 }
             }
 
+            if (room) {
+                if (room.test(bgLocLower)) {
+                    locScore += 290;
+                    if ([...macroPrefixSegs].some(part => bgLocLower.includes(part))) locScore += 225;
+                    // A generic interior is a safer fallback than a named venue from another era.
+                    if (!isAuto && priority === 0 && !bgLocLower.includes(leafSegment)) locScore -= 105;
+                    if (!isAuto && priority === 2) locScore += 65;
+                } else {
+                    locScore -= 180;
+                }
+            }
             if (locScore <= 0) continue;
 
             let totalScore = locScore;

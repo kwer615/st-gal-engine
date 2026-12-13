@@ -13,6 +13,7 @@ import { stripDirectorTags } from '../core/protocol.js';
 import { PackRegistry } from '../core/packs.js';
 import { createAssetsBridge } from '../core/assets-bridge.js';
 import { mountGalStage } from '../core/stage.js';
+import { directorPromptFor, presetAlreadyHasDirectorPrompt } from '../core/director-prompt.js';
 import {
     detectExtensionNameFromUrl,
     readLocalManifest,
@@ -38,27 +39,6 @@ const DEFAULT_EXT_SETTINGS = {
     customAliases: {},
     chatCustomAliases: {},
 };
-
-function buildDirectorPromptText() {
-    return `<gal_director_protocol>
-在每轮正文开头及场景/人物变化处，使用简洁方括号指令控制背景与立绘（竖线 | 与逗号 , 分隔均支持），前端会自动解析并隐藏指令，正文照常流畅书写：
-
-1. 切换背景（场景未变时不要重复输出）：
-   [背景:具体地点|时段=清晨/日间/黄昏/夜晚/雨雪/特殊]
-2. 人物登场（同屏最多 3 人，位=左/中/右）：
-   [登场:角色名|位=左/中/右|情=平静/微笑/开心/害羞/生气/委屈/惊讶/认真/战斗/得意/深情|装=常服/校服/礼服/古风/军装/战斗/神装/正装/暗黑|阶=幼年/少年/青年/成年/巅峰]
-   - 只有真正出现在眼前且参与互动的角色才写 [登场]，远处路人或仅被提及者严禁登场。
-   - 若为玩家主角本人，请加 |主角=是（前端默认隐藏主角立绘，由玩家手动决定是否显示）。
-3. 切换表情（人物已在场时仅换神情）：
-   [表情:角色名|情=害羞]
-4. 人物换装 / 成长换期（会自动记住并持续生效，直到下次换装）：
-   [换装:角色名|装=礼服|阶=青年]
-5. 退场与清场：[退场:角色名] / [清场]
-6. 镜效（可选）：[镜效:震动] / [镜效:闪白] / [镜效:渐暗] / [镜效:柔光]
-
-【重要篇幅铁律】本导演指令仅负责 Gal 舞台镜头调度，严禁因此压缩或省略 <Thought> 深度思考思维链（必须写足 800~1200 字、硬性下限 ≥ 700 字的完整五步推演，每步 140~240 字）或缩减正文叙事篇幅与文笔细节！导演指令只能出现在正文对应段落前，切勿在 <Thought> 内输出真指令。
-</gal_director_protocol>`;
-}
 
 function getStContext() {
     return typeof window !== 'undefined' && window.SillyTavern?.getContext
@@ -292,33 +272,16 @@ export async function mountSillyTavernExtension({ baseUrl } = {}) {
     const assetsBridge = createAssetsBridge({ matcher, state: directorState, registry });
 
     // 4) Director Prompt Injection via official SillyTavern setExtensionPrompt
-    const presetAlreadyHasDirectorPrompt = (curCtx) => {
-        try {
-            const prompts = curCtx?.chatCompletionSettings?.prompts;
-            const orders = curCtx?.chatCompletionSettings?.prompt_order;
-            if (!Array.isArray(prompts)) return false;
-            const entry = prompts.find((p) => p && (p.identifier === 'douluo_gal_director_v3' || String(p.content || '').includes('<gal_director_protocol>')));
-            if (!entry) return false;
-            if (Array.isArray(orders)) {
-                const activeGroup = orders.find((g) => g && g.character_id === 100001) || orders[0];
-                const ordItem = activeGroup?.order?.find?.((o) => o?.identifier === entry.identifier);
-                if (ordItem) return Boolean(ordItem.enabled);
-            }
-            return entry.enabled !== false;
-        } catch {
-            return false;
-        }
-    };
-    const syncDirectorPrompt = () => {
+    const syncDirectorPrompt = (type = '', opts = {}) => {
         const curCtx = getStContext() || ctx;
         if (typeof curCtx.setExtensionPrompt !== 'function') return;
-        const shouldInject = Boolean(settings.enabled && settings.injectDirectorPrompt && !presetAlreadyHasDirectorPrompt(curCtx));
+        const prompt = directorPromptFor(settings, type, opts, presetAlreadyHasDirectorPrompt(curCtx));
         const pos = curCtx.extension_prompt_types?.IN_CHAT ?? 1;
         const role = curCtx.extension_prompt_roles?.SYSTEM ?? 0;
         try {
             curCtx.setExtensionPrompt(
                 DIRECTOR_PROMPT_KEY,
-                shouldInject ? buildDirectorPromptText() : '',
+                prompt,
                 pos,
                 2,
                 false,
@@ -755,7 +718,7 @@ export async function mountSillyTavernExtension({ baseUrl } = {}) {
 
     prepareStage = () => syncFromChat(false,{opening:true});
     const eventSource = ctx.eventSource;
-    const ev = ctx.event_types || {};
+    const ev = ctx.event_types || ctx.eventTypes || {};
     const bindStEvent = (eventName, handler) => {
         if (!eventSource || !eventName) return;
         eventSource.on(eventName, handler);
@@ -784,6 +747,7 @@ export async function mountSillyTavernExtension({ baseUrl } = {}) {
     };
 
     const onGenStart = (type, genOpts, dryRun) => {
+        if (dryRun !== true) syncDirectorPrompt(type, genOpts);
         if (!settings.enabled) return;
         // CRITICAL: SillyTavern emits GENERATION_STARTED even for dryRun (token counting) and quiet prompts!
         // Those NEVER switch ST's send button to Stop and often never emit GENERATION_ENDED.
@@ -909,6 +873,13 @@ export async function mountSillyTavernExtension({ baseUrl } = {}) {
     bindStEvent(ev.MESSAGE_EDITED, () => requestAnimationFrame(() => syncFromChat(false, { streaming: false, forceLatest: true })));
     bindStEvent(ev.MESSAGE_SWIPED, () => requestAnimationFrame(() => syncFromChat(false, { streaming: false, forceLatest: true })));
     bindStEvent(ev.MESSAGE_DELETED, () => requestAnimationFrame(() => syncFromChat(false, { streaming: false, forceLatest: true })));
+    // Presets and extensions can rebuild the injection table without switching chats.
+    for (const name of new Set([ev.PRESET_CHANGED, ev.OAI_PRESET_CHANGED_AFTER])) {
+        if (name) bindStEvent(name, () => syncDirectorPrompt());
+    }
+    bindStEvent(ev.GENERATION_AFTER_COMMANDS, (type, opts, dryRun) => {
+        if (dryRun !== true) syncDirectorPrompt(type, opts);
+    });
     bindStEvent(ev.GENERATION_STARTED, onGenStart);
     bindStEvent(ev.GENERATION_ENDED, onGenEnd);
     bindStEvent(ev.GENERATION_STOPPED, onGenEnd);
