@@ -943,7 +943,6 @@ export async function mountSillyTavernExtension({ baseUrl } = {}) {
                     </div>
                     <div class="dge-st-actions">
                         <button type="button" class="menu_button dge-st-btn" data-dge-st-open>打开 Gal 舞台</button>
-                        <button type="button" class="menu_button dge-st-btn" data-dge-st-hotupdate>整卡热更新</button>
                         <button type="button" class="menu_button dge-st-btn" data-dge-st-check>检测扩展更新</button>
                         <button type="button" class="menu_button dge-st-btn" data-dge-st-update>一键更新扩展</button>
                     </div>
@@ -962,15 +961,6 @@ export async function mountSillyTavernExtension({ baseUrl } = {}) {
         });
         panelRoot.querySelector('[data-dge-st-open]')?.addEventListener('click', () => {
             stageInst?.open?.();
-        });
-        panelRoot.querySelector('[data-dge-st-hotupdate]')?.addEventListener('click', () => {
-            const hu = window.DouluoHotUpdateV3 || window.top?.DouluoHotUpdateV3;
-            if (hu && typeof hu.openModal === 'function') {
-                hu.openModal();
-            } else {
-                const stEl = panelRoot.querySelector('[data-dge-st-status]');
-                if (stEl) stEl.textContent = '请打开「斗罗纪元·四时长卷 v3.0」并启用酒馆助手。旧卡首次使用需先导入带热更新的新版脚本。';
-            }
         });
         panelRoot.querySelector('[data-dge-st-check]')?.addEventListener('click', () => {
             updater.checkUpdate();
