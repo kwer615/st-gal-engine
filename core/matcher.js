@@ -13,6 +13,8 @@
  * - Resolves backgrounds strictly within current Era + common (unless cross-era explicitly requested).
  */
 
+import { indexViews, viewFor } from './background-views.js';
+
 const MOOD_SYNONYMS = {
     '平静': ['平静', '自然', '淡定', '常驻', '站姿', '温和'],
     '微笑': ['微笑', '笑', '浅笑', '轻笑', '温柔', '含笑', '淡笑', '礼貌'],
@@ -338,6 +340,8 @@ export class AssetMatcher {
                 'https://raw.githubusercontent.com/kwer615/douluo/main/',
             ];
         this._charIndex = this._buildCharacterIndex();
+        this._viewIndex = indexViews(this.catalog.backgrounds);
+        this.backgroundViews = [...this._viewIndex.keys()];
         this._backgroundResults = new Map();
         this._backgroundInfo = new WeakMap();
     }
@@ -792,7 +796,7 @@ export class AssetMatcher {
         if (query.exactPath || query.text || String(query.location || '').length > 160) {
             return this._matchBackground(query);
         }
-        const key = JSON.stringify([query.location || '', query.time || '', query.era || query.scope || 'auto']);
+        const key = JSON.stringify([query.location || '', query.view || '', query.time || '', query.era || query.scope || 'auto']);
         let found = this._backgroundResults.get(key);
         if (!found) {
             found = this._matchBackground(query);
@@ -835,7 +839,7 @@ export class AssetMatcher {
             return { matched: false, reason: '当前图包背景库为空' };
         }
 
-        if (!location) {
+        if (!location && !this._viewIndex.has(query.view)) {
             const preferred = candidatePool.filter((b) => b.priority >= 1);
             const pool = preferred.length ? preferred : candidatePool;
             const chosen = pool.find((b) => !canonTime || b.bg.timeBucket === canonTime) || pool[0];
@@ -849,11 +853,15 @@ export class AssetMatcher {
         const macroPrefixSegs = rawSegments.length >= 2
             ? new Set(rawSegments.slice(0, -1).map((s) => s.toLowerCase()).filter((s) => s && s !== leafSegment))
             : new Set();
-        const queryCtxText = `${location} ${query.text || ''}`.trim();
+        // A real place name stays on the HUD. Use the closest visual class only
+        // for artwork selection, never as a replacement for the story location.
+        const view = viewFor(this._viewIndex, query.view, leafSegment);
+        const options = this._viewIndex.get(view);
+        const queryCtxText = `${location} ${view} ${query.text || ''}`.trim();
         const queryGroups = detectBgSemanticGroups(location);
         const isModernOrSciFiQuery = /(?:现代|都市|城市|十字路口|马路|高楼|霓虹|街区|商业广场|商业街|商业大道|咖啡厅|公寓|地铁|公交|红绿灯|星际|战舰|舰桥|太空|机甲|飞船|联邦|列车|高铁)/.test(location);
         const querySpace = detectSpaceType(location);
-        const room = !/(门口|门外|窗外|走廊|楼下|楼顶|外面|外)$/.test(leafSegment)
+        const room = !options && !/(门口|门外|窗外|走廊|楼下|楼顶|外面|外)$/.test(leafSegment)
             && ROOM_TYPES.find(([intent]) => intent.test(leafSegment))?.[1];
         let best = null;
         let bestScore = 0;
@@ -869,7 +877,6 @@ export class AssetMatcher {
             '擂台', '斗魂场', '工坊', '锻造', '实验室', '拍卖', '皇宫', '议会', '列车', '街道', '广场', '商业',
         ].filter((term) => location.includes(term));
         for (const { bg, priority } of candidatePool) {
-            let locScore = 0;
             let info = this._backgroundInfo.get(bg);
             if (!info) {
                 const bgLocLower = String(bg.location || '').toLowerCase();
@@ -880,9 +887,12 @@ export class AssetMatcher {
             }
             const { bgLocLower, bgDescStr, hay } = info;
 
-            if (bg.id.toLowerCase() === locLower || bgLocLower === locLower) {
-                locScore += 240;
-            } else if (bgLocLower.includes(locLower) || locLower.includes(bgLocLower)) {
+            const exact = location && (String(bg.id || '').toLowerCase() === locLower || bgLocLower === locLower);
+            if (options && !exact && !options.has(bg)) continue;
+            let locScore = options ? 220 : 0;
+            if (exact) {
+                locScore += 1600;
+            } else if (locLower && bgLocLower && (bgLocLower.includes(locLower) || locLower.includes(bgLocLower))) {
                 locScore += 130;
             }
 
@@ -950,7 +960,14 @@ export class AssetMatcher {
                 }
             }
 
-            if (room) {
+            if (options) {
+                if ([...macroPrefixSegs].some(part => bgLocLower.includes(part))) locScore += 225;
+                if (!isAuto && priority === 2) locScore += 35;
+                // An ordinary school corridor or inn should not look like a divine
+                // palace, a starship or a private box at an auction.
+                if (/神界|神宫|星际战舰|拍卖场|高速列车/.test(bgLocLower)
+                    && !/神界|神宫|星际|舰队|战舰|拍卖|列车|高铁/.test(queryCtxText)) locScore -= 140;
+            } else if (room) {
                 if (room.test(bgLocLower)) {
                     locScore += 290;
                     if ([...macroPrefixSegs].some(part => bgLocLower.includes(part))) locScore += 225;
@@ -974,7 +991,7 @@ export class AssetMatcher {
 
             // Strong Indoor vs Outdoor coherence: never put an indoor bedroom/dorm when query asks for outdoor lakeside/street/plaza/ruins!
             const bgSpace = info.space ??= detectBgSpaceType(bg);
-            if (querySpace && bgSpace) {
+            if (!options && querySpace && bgSpace) {
                 if (querySpace === bgSpace) {
                     totalScore += 42;
                 } else {

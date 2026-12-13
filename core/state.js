@@ -159,7 +159,7 @@ export class GalStageState {
             const freshScene = scene && (!i || beat.sceneBreak ||
                 scene.location !== beats[i-1]?.scene?.location || scene.time !== beats[i-1]?.scene?.time);
             const autoBg = freshScene && scene.location && !cmds.some(c=>c.type==='bg')
-                ? { type:'bg', location:scene.location, time:scene.time || scene.weather, era:scene.era } : null;
+                ? { type:'bg', location:scene.location, view:scene.view, time:scene.time || scene.weather, era:scene.era } : null;
             let beatFx = '';
             for (const cmd of cmds) {
                 if (cmd.type === 'fx') beatFx = cmd.effect || '震动';
@@ -410,20 +410,13 @@ export class GalStageState {
                 break;
 
             case 'bg': {
-                const targetEra = cmd.era || this.era;
-                let match = this.matcher.matchBackground({
-                    location: cmd.location,
-                    time: cmd.time,
-                    era: targetEra,
-                });
-                if (!match.matched && targetEra !== 'auto') {
-                    match = this.matcher.matchBackground({
-                        location: cmd.location,
-                        time: cmd.time,
-                        era: 'auto',
-                    });
-                }
                 if (this.background?.lockedByUser) break;
+                const targetEra = cmd.era || this.era;
+                const query = { location:cmd.location, view:cmd.view, time:cmd.time, era:targetEra };
+                let match = this.matcher.matchBackground(query);
+                if (!match.matched && targetEra !== 'auto') {
+                    match = this.matcher.matchBackground({ ...query, era:'auto' });
+                }
                 if (match.matched) {
                     this.background = {
                         location: cmd.location || match.entry.location,

@@ -275,7 +275,9 @@ export async function mountSillyTavernExtension({ baseUrl } = {}) {
     const syncDirectorPrompt = (type = '', opts = {}) => {
         const curCtx = getStContext() || ctx;
         if (typeof curCtx.setExtensionPrompt !== 'function') return;
-        const prompt = directorPromptFor(settings, type, opts, presetAlreadyHasDirectorPrompt(curCtx));
+        const presetActive = presetAlreadyHasDirectorPrompt(curCtx);
+        const prompt = directorPromptFor(settings, type, opts, presetActive,
+            matcher.backgroundViews, presetActive && presetAlreadyHasDirectorPrompt(curCtx, true));
         const pos = curCtx.extension_prompt_types?.IN_CHAT ?? 1;
         const role = curCtx.extension_prompt_roles?.SYSTEM ?? 0;
         try {
@@ -380,6 +382,7 @@ export async function mountSillyTavernExtension({ baseUrl } = {}) {
             settings.activePackId = packId;
             saveSettings();
             matcher.setCatalog(registry.getActiveCatalog());
+            syncDirectorPrompt();
             return true;
         },
         removePack: (packId) => {
@@ -391,6 +394,7 @@ export async function mountSillyTavernExtension({ baseUrl } = {}) {
             settings.activePackId = registry.activePackId;
             saveSettings();
             matcher.setCatalog(registry.getActiveCatalog());
+            syncDirectorPrompt();
             return true;
         },
         addPackUrl: async (url) => {
@@ -402,6 +406,7 @@ export async function mountSillyTavernExtension({ baseUrl } = {}) {
             settings.activePackId = loaded.id;
             saveSettings();
             matcher.setCatalog(registry.getActiveCatalog());
+            syncDirectorPrompt();
             return loaded;
         },
         listCatalogCharacters: () => matcher.listAllCharacterNames(),

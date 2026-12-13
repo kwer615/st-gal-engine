@@ -203,6 +203,7 @@ function normalizeKey(k) {
     if (['阶', '阶段', '时期', '年龄', '成长', 'stage', 'period'].includes(key)) return 'stage';
     if (['镜', '景别', '构图', 'framing'].includes(key)) return 'framing';
     if (['画风', '风格', 'style'].includes(key)) return 'artStyle';
+    if (['取景', '景类', '场景类型', '背景类型', 'view'].includes(key)) return 'view';
     if (['时段', '时间', '天气', 'time'].includes(key)) return 'time';
     if (['纪元', '时代', 'era'].includes(key)) return 'era';
     if (['滤镜', '氛围', 'filter'].includes(key)) return 'filter';
@@ -441,6 +442,7 @@ function buildCommand(type, primary, params, raw) {
             return {
                 type: 'bg',
                 location: primary || params.location || '',
+                view: (params.view || '').slice(0, 32),
                 time: params.time || '',
                 era: params.era || '',
                 filter: params.filter || '',

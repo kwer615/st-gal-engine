@@ -872,6 +872,7 @@ export function createGalStageEngine() {
             currentScene = {
                 time: nextSc.time || currentScene?.time || '',
                 location: nextSc.location || currentScene?.location || '',
+                view: nextSc.view || '',
                 weather: nextSc.weather || currentScene?.weather || '',
                 stage: nextSc.stage || currentScene?.stage || '',
                 ageHint: nextSc.ageHint || currentScene?.ageHint || '',
@@ -899,6 +900,7 @@ export function createGalStageEngine() {
                         applySceneTransition({
                             time: cmd.time || '',
                             location: cmd.location || '',
+                            view: cmd.view || '',
                             weather: '',
                             stage: '',
                             ageHint: '',
@@ -4258,7 +4260,7 @@ html[data-gal-theme="dark"] textarea::placeholder {
             const snapBgMatch = snapBg?.match?.matched ? snapBg.match : null;
             const dBg = (!beatDirSnap && !hasExplicitBeatBg && dState?.background?.match?.matched) ? dState.background.match : null;
             const activeBgPath = snapBgMatch?.entry?.path || snapBgMatch?.urls?.[0] || dBg?.entry?.path || dBg?.urls?.[0] || '';
-            const bgKey = `${beatDirSnap?.era || eff.era}|${snapBgMatch ? 'tl:' : (hasExplicitBeatBg ? 'beat:' : '')}${activeBgPath}|${snapBg?.location || eff.location}|${snapBg?.time || eff.time}|${eff.weather}`;
+            const bgKey = `${beatDirSnap?.era || eff.era}|${snapBgMatch ? 'tl:' : (hasExplicitBeatBg ? 'beat:' : '')}${activeBgPath}|${scene?.view || ''}|${snapBg?.location || eff.location}|${snapBg?.time || eff.time}|${eff.weather}`;
             if (!force && bgKey === lastBgKey) return;
             lastBgKey = bgKey;
 
@@ -4275,12 +4277,14 @@ html[data-gal-theme="dark"] textarea::placeholder {
             if (hasExplicitBeatBg && dMatcher && typeof dMatcher.matchBackground === 'function') {
                 let beatMatch = dMatcher.matchBackground({
                     location: scene.location,
+                    view: scene.view,
                     time: scene.time || eff.time,
                     era: scene.era || eff.era,
                 });
                 if (!beatMatch?.matched) {
                     beatMatch = dMatcher.matchBackground({
                         location: scene.location,
+                        view: scene.view,
                         time: scene.time || eff.time,
                         era: 'auto',
                     });
