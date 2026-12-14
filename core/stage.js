@@ -10,6 +10,7 @@
 import { stripDirectorTags, stripNonProseBlocks, isCodeOrCssNoise, parseDirectorTag } from './protocol.js';
 import { bindSearch, wardrobeNames, spriteEditorHtml, bindSpriteEditor } from './drawers.js';
 import { normalizeTime } from './matcher.js';
+import { stageViewport } from './viewport.js';
 
 const root = typeof window !== 'undefined' ? window : globalThis;
 let _injectedAssetsBridge = null;
@@ -2577,211 +2578,146 @@ body.dl-gal-ui-hidden #douluo-floating-hud-root .dl-mascot-wrap {
   #${ROOT_ID} .dl-gal-drawer { top: 54px; right: 8px; left: 8px; width: auto; bottom: 10px; }
 }
 
-/* 手机端原生全屏覆盖 Gal 模式（绝不强行旋转 90°，竖屏/横屏均无缝 100vw×100dvh 铺满全屏） */
-body.dl-gal-stage-active #top-bar,
-body.dl-gal-stage-active #top-settings-holder,
-body.dl-gal-stage-active #form_sheld {
-  opacity: 0 !important;
+/* Only the stage changes direction. Background layers remain full bleed. */
+body.dl-gal-stage-active :is(#top-bar,#top-settings-holder,#form_sheld,#send_form) {
+  visibility: hidden !important;
   pointer-events: none !important;
 }
+#${ROOT_ID} .dl-gal-direction { margin: 8px 0; gap: 3px; }
+#${ROOT_ID} .dl-gal-direction button { min-width:0; min-height:38px; padding:5px 1px; font-size:12px; }
+#${ROOT_ID} .dl-gal-direction button[aria-pressed=true] {
+  color:var(--gal-ink);
+  background:color-mix(in srgb,var(--gal-accent) 22%,var(--gal-chip-bg));
+  border-color:color-mix(in srgb,var(--gal-accent) 55%,transparent);
+}
+#${ROOT_ID} .dl-gal-screen-title { display:flex; justify-content:space-between; gap:6px; align-items:center; }
+#${ROOT_ID} [data-gal-fullscreen][hidden] { display:none !important; }
+#${ROOT_ID} [data-s-screen] { min-height:32px; padding:4px 10px; }
+#${ROOT_ID} [data-gal-screen-note] { line-height:1.5; }
+#${ROOT_ID} [data-gal-fullscreen] svg { fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; }
+#${ROOT_ID} [data-gal-fullscreen][aria-pressed=true] .gal-expand,
+#${ROOT_ID} [data-gal-fullscreen][aria-pressed=false] .gal-fold { display:none; }
+
 #${ROOT_ID}.is-mobile-portrait,
 #${ROOT_ID}.is-mobile-native-landscape {
-  position: fixed !important;
-  inset: 0 !important;
-  top: 0 !important;
-  left: 0 !important;
-  right: 0 !important;
-  bottom: 0 !important;
-  width: 100vw !important;
-  height: var(--gal-mobile-vh, 100dvh) !important;
-  max-width: 100vw !important;
-  max-height: 100dvh !important;
-  transform: none !important;
-  z-index: 2147483000 !important;
-  overflow: hidden !important;
-  border-radius: 0 !important;
-}
-#${ROOT_ID}.is-mobile-portrait {
-  --gal-text-size: 15px;
-}
-#${ROOT_ID}.is-mobile-portrait .dl-gal-topbar {
-  padding: max(10px, env(safe-area-inset-top, 10px)) 10px 6px !important;
-  gap: 6px !important;
-}
-#${ROOT_ID}.is-mobile-portrait .dl-gal-scene-pill {
-  max-width: 40vw !important;
-  padding: 6px 11px !important;
-  font-size: 12px !important;
-}
-#${ROOT_ID}.is-mobile-portrait .dl-gal-tools {
-  max-width: 56vw !important;
-  overflow-x: auto !important;
-  scrollbar-width: none;
-  -webkit-overflow-scrolling: touch;
-  gap: 3px !important;
-  padding: 3px 4px !important;
-}
-#${ROOT_ID}.is-mobile-portrait .dl-gal-tools::-webkit-scrollbar { display: none; }
-#${ROOT_ID}.is-mobile-portrait .dl-gal-icon-btn {
-  width: 34px !important;
-  height: 34px !important;
-  flex: 0 0 auto !important;
-}
-#${ROOT_ID}.is-mobile-portrait .dl-gal-icon-btn svg {
-  width: 16px !important;
-  height: 16px !important;
-}
-#${ROOT_ID}.is-mobile-portrait .dl-gal-actors {
-  bottom: 17dvh !important;
-  top: max(54px, calc(env(safe-area-inset-top, 0px) + 46px)) !important;
-}
-#${ROOT_ID}.is-mobile-portrait .dl-gal-actor {
-  height: min(64dvh, 520px) !important;
-  max-height: 76dvh !important;
-  max-width: 90vw !important;
-  bottom: 0 !important;
-}
-#${ROOT_ID}.is-mobile-portrait .dl-gal-actor.is-half-body {
-  height: min(58dvh, 460px) !important;
-}
-#${ROOT_ID}.is-mobile-portrait .dl-gal-bottom {
-  padding: 0 8px max(10px, env(safe-area-inset-bottom, 10px)) !important;
-  gap: 7px !important;
-}
-#${ROOT_ID}.is-mobile-portrait .dl-gal-dialog {
-  width: calc(100vw - 16px) !important;
-  max-width: calc(100vw - 16px) !important;
-  min-height: 126px !important;
-  padding: 12px 15px 14px !important;
-  border-radius: 18px !important;
-}
-#${ROOT_ID}.is-mobile-portrait .dl-gal-dialog-head {
-  margin-bottom: 6px !important;
-}
-#${ROOT_ID}.is-mobile-portrait .dl-gal-text,
-#${ROOT_ID}.is-mobile-portrait .dl-gal-dialog-text {
-  font-size: 15px !important;
-  line-height: 1.72 !important;
-  max-height: 29dvh !important;
-}
-#${ROOT_ID}.is-mobile-portrait .dl-gal-inputbar {
-  width: calc(100vw - 16px) !important;
-  max-width: calc(100vw - 16px) !important;
-  padding: 6px 10px !important;
-  border-radius: 14px !important;
-}
-#${ROOT_ID}.is-mobile-portrait .dl-gal-inputbar input,
-#${ROOT_ID}.is-mobile-portrait .dl-gal-inputbar textarea {
-  font-size: 16px !important;
-  min-height: 26px !important;
-}
-#${ROOT_ID}.is-mobile-portrait .dl-gal-choices {
-  width: calc(100vw - 16px) !important;
-  gap: 7px !important;
-}
-#${ROOT_ID}.is-mobile-portrait .dl-gal-choice-btn {
-  padding: 9px 13px !important;
-  font-size: 13.5px !important;
-}
-#${ROOT_ID}.is-mobile-portrait .dl-gal-drawer {
-  top: max(54px, calc(env(safe-area-inset-top, 0px) + 46px)) !important;
-  right: 8px !important;
-  left: 8px !important;
-  width: auto !important;
-  bottom: max(10px, env(safe-area-inset-bottom, 10px)) !important;
-  border-radius: 16px !important;
-}
-#${ROOT_ID}.is-mobile-portrait .dl-gal-opening-layer {
-  inset: max(52px, calc(env(safe-area-inset-top, 0px) + 44px)) 0 0 0 !important;
-  border-radius: 0 !important;
+  --edge-t: env(safe-area-inset-top,0px);
+  --edge-r: env(safe-area-inset-right,0px);
+  --edge-b: env(safe-area-inset-bottom,0px);
+  --edge-l: env(safe-area-inset-left,0px);
+  --gt:var(--edge-t); --gr:var(--edge-r); --gb:var(--edge-b); --gl:var(--edge-l);
+  --gw:var(--gal-view-w); --gh:var(--gal-view-h);
+  --bar:calc(50px + var(--gt));
+  --read-size:clamp(13px,calc(var(--gw) * .037),15px);
+  --ctrl:clamp(34px,calc(var(--gw) * .096),40px);
+  position:fixed !important;
+  inset:var(--gal-view-y) auto auto var(--gal-view-x) !important;
+  width:var(--gw) !important; height:var(--gh) !important;
+  max-width:none !important; max-height:none !important;
+  margin:0 !important; padding:0 !important; border:0 !important;
+  z-index:2147483000 !important;
+  overflow:hidden !important; border-radius:0 !important;
+  transform-origin:0 0; transform:none;
+  overscroll-behavior:contain;
+  -webkit-text-size-adjust:100%; text-size-adjust:100%;
 }
 #${ROOT_ID}.is-mobile-native-landscape {
-  --gal-text-size: 14px;
+  --bar:calc(46px + var(--gt));
+  --read-size:clamp(12.5px,calc(10px + var(--gh) * .009),14px);
+  --ctrl:clamp(33px,calc(var(--gh) * .094),38px);
 }
-#${ROOT_ID}.is-mobile-native-landscape .dl-gal-topbar {
-  padding: 6px max(12px, env(safe-area-inset-right, 12px)) 4px max(12px, env(safe-area-inset-left, 12px));
-  gap: 8px;
+#${ROOT_ID}[data-gal-rotation="90"] {
+  transform:translateX(var(--gh)) rotate(90deg) !important;
+  --gt:var(--edge-r); --gr:var(--edge-b); --gb:var(--edge-l); --gl:var(--edge-t);
 }
-#${ROOT_ID}.is-mobile-native-landscape .dl-gal-scene-pill {
-  max-width: 36%;
-  padding: 4px 10px;
-  font-size: 11.5px;
+#${ROOT_ID}[data-gal-rotation="-90"] {
+  transform:translateY(var(--gw)) rotate(-90deg) !important;
+  --gt:var(--edge-l); --gr:var(--edge-t); --gb:var(--edge-r); --gl:var(--edge-b);
 }
-#${ROOT_ID}.is-mobile-native-landscape .dl-gal-tools {
-  max-width: 60%;
-  overflow-x: auto;
-  scrollbar-width: none;
-  gap: 2px;
-  padding: 2px 3px;
+#${ROOT_ID}:is(.is-mobile-portrait,.is-mobile-native-landscape) :is(.dl-gal-topbar,.dl-gal-bottom,.dl-gal-choices,.dl-gal-dialog,.dl-gal-inputbar,.dl-gal-tools,.dl-gal-icon-btn,.dl-gal-drawer,.dl-gal-scene-pill) {
+  box-sizing:border-box; min-width:0;
 }
-#${ROOT_ID}.is-mobile-native-landscape .dl-gal-icon-btn {
-  width: 30px;
-  height: 30px;
-  flex: none;
+#${ROOT_ID}:is(.is-mobile-portrait,.is-mobile-native-landscape) .dl-gal-topbar {
+  flex:0 0 auto; gap:5px;
+  padding:calc(var(--gt) + 5px) calc(var(--gr) + 8px) 3px calc(var(--gl) + 8px);
 }
-#${ROOT_ID}.is-mobile-native-landscape .dl-gal-actors {
-  bottom: 0;
+#${ROOT_ID}:is(.is-mobile-portrait,.is-mobile-native-landscape) .dl-gal-scene-pill { max-width:34%; padding:5px 8px; font-size:11px; gap:5px; }
+#${ROOT_ID}:is(.is-mobile-portrait,.is-mobile-native-landscape) .dl-gal-scene-pill [data-gal-scene-text] { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+#${ROOT_ID}:is(.is-mobile-portrait,.is-mobile-native-landscape) .dl-gal-tools {
+  flex:0 1 auto; max-width:68%; gap:1px; padding:2px; border-radius:12px;
+  overflow-x:auto; scrollbar-width:none; overscroll-behavior-x:contain; touch-action:pan-x;
 }
+#${ROOT_ID}:is(.is-mobile-portrait,.is-mobile-native-landscape) .dl-gal-tools::-webkit-scrollbar { display:none; }
+#${ROOT_ID}:is(.is-mobile-portrait,.is-mobile-native-landscape) .dl-gal-icon-btn { height:var(--ctrl); width:var(--ctrl); flex:none; padding:0; }
+#${ROOT_ID}:is(.is-mobile-portrait,.is-mobile-native-landscape) .dl-gal-icon-btn svg { width:16px; height:16px; }
+#${ROOT_ID}:is(.is-mobile-portrait,.is-mobile-native-landscape) [data-gal-exit] { order:-4; }
+#${ROOT_ID}:is(.is-mobile-portrait,.is-mobile-native-landscape) [data-gal-settings] { order:-3; }
+#${ROOT_ID}:is(.is-mobile-portrait,.is-mobile-native-landscape) .dl-gal-tools [data-gal-fullscreen] { order:-2; }
+#${ROOT_ID}:is(.is-mobile-portrait,.is-mobile-native-landscape) .dl-gal-bottom {
+  gap:5px; min-height:0;
+  padding:0 calc(var(--gr) + 8px) calc(var(--gb) + 7px) calc(var(--gl) + 8px);
+}
+#${ROOT_ID}:is(.is-mobile-portrait,.is-mobile-native-landscape) :is(.dl-gal-dialog,.dl-gal-inputbar,.dl-gal-choices) {
+  width:100%; max-width:760px; min-width:0;
+}
+#${ROOT_ID}:is(.is-mobile-portrait,.is-mobile-native-landscape) .dl-gal-dialog {
+  min-height:min(106px,calc(var(--gh) * .20)); max-height:calc(var(--gh) * .32);
+  padding:10px 12px; gap:4px; border-radius:15px;
+}
+#${ROOT_ID}:is(.is-mobile-portrait,.is-mobile-native-landscape) .dl-gal-dialog-head { margin:0; gap:6px; min-height:0; }
+#${ROOT_ID}:is(.is-mobile-portrait,.is-mobile-native-landscape) .dl-gal-speaker { font-size:calc((var(--read-size) + 1px) * var(--gal-font-scale)); overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+#${ROOT_ID}:is(.is-mobile-portrait,.is-mobile-native-landscape) .dl-gal-text {
+  font-size:max(12px,calc(var(--read-size) * var(--gal-font-scale))); line-height:1.63;
+  max-height:none; min-height:0; overflow:auto; overscroll-behavior:contain;
+}
+#${ROOT_ID}:is(.is-mobile-portrait,.is-mobile-native-landscape) .dl-gal-footer { font-size:10px; margin:0; line-height:1.25; }
+#${ROOT_ID}:is(.is-mobile-portrait,.is-mobile-native-landscape) .dl-gal-choices { gap:5px; max-height:clamp(36px,calc(var(--gh) * .25),154px); overflow:auto; overscroll-behavior:contain; }
+#${ROOT_ID}:is(.is-mobile-portrait,.is-mobile-native-landscape) .dl-gal-choice-card { max-width:100%; min-width:0; flex-shrink:0; border-radius:16px; }
+#${ROOT_ID}:is(.is-mobile-portrait,.is-mobile-native-landscape) .dl-gal-choice-btn { font-size:calc(12.5px * var(--gal-font-scale)); padding:6px 10px; min-height:34px; min-width:0; white-space:normal; overflow-wrap:anywhere; }
+#${ROOT_ID}:is(.is-mobile-portrait,.is-mobile-native-landscape) .dl-gal-choice-send { min-width:36px; flex:none; padding:0 8px; }
+#${ROOT_ID}:is(.is-mobile-portrait,.is-mobile-native-landscape) .dl-gal-inputbar { flex:none; padding:4px 7px; gap:5px; border-radius:13px; }
+#${ROOT_ID}:is(.is-mobile-portrait,.is-mobile-native-landscape) .dl-gal-inputbar textarea {
+  font-size:14px !important; line-height:1.4; padding:3px 4px !important; min-height:24px;
+  max-height:clamp(36px,calc(var(--gh) * .16),90px); box-sizing:border-box;
+}
+#${ROOT_ID}:is(.is-mobile-portrait,.is-mobile-native-landscape) :is(.dl-gal-send-btn,.dl-gal-reroll-btn) { width:var(--ctrl); height:var(--ctrl); min-width:0; padding:0; flex:none; }
+#${ROOT_ID}:is(.is-mobile-portrait,.is-mobile-native-landscape) .dl-gal-actors { inset:var(--gt) var(--gr) 0 var(--gl); }
+#${ROOT_ID}.is-mobile-portrait .dl-gal-actors { top:var(--bar); bottom:calc(var(--gh) * .16); }
+#${ROOT_ID}.is-mobile-portrait .dl-gal-actor {
+  height:min(calc(var(--gh) * .64),520px) !important; max-height:100%;
+  width:min(90%,440px); max-width:90%; bottom:0 !important;
+}
+#${ROOT_ID}.is-mobile-portrait .dl-gal-actor.is-half-body { height:min(calc(var(--gh) * .58),460px) !important; }
 #${ROOT_ID}.is-mobile-native-landscape .dl-gal-actor {
-  height: 82% !important;
-  max-height: 86% !important;
-  max-width: 44% !important;
-  bottom: 0 !important;
+  height:86% !important; max-height:88%; width:44%; max-width:44%; bottom:0 !important;
 }
-#${ROOT_ID}.is-mobile-native-landscape .dl-gal-actor.is-half-body {
-  height: 76% !important;
-  bottom: 4% !important;
-}
-#${ROOT_ID}.is-mobile-native-landscape .dl-gal-bottom {
-  padding: 0 14px max(8px, env(safe-area-inset-bottom, 8px));
-  gap: 5px;
-}
+#${ROOT_ID}.is-mobile-native-landscape .dl-gal-actor.is-half-body { height:78% !important; bottom:4% !important; }
+#${ROOT_ID}.is-mobile-native-landscape .dl-gal-bottom { gap:4px; padding-bottom:calc(var(--gb) + 5px); }
 #${ROOT_ID}.is-mobile-native-landscape .dl-gal-dialog {
-  width: min(92vw, 760px);
-  min-height: 88px;
-  max-height: 38dvh;
-  padding: 9px 14px 10px;
-  border-radius: 14px;
+  padding:7px 12px; gap:3px; border-radius:12px; min-height:min(86px,calc(var(--gh) * .24)); max-height:calc(var(--gh) * .35);
 }
-#${ROOT_ID}.is-mobile-native-landscape .dl-gal-dialog-head {
-  margin-bottom: 4px;
-}
-#${ROOT_ID}.is-mobile-native-landscape .dl-gal-text {
-  font-size: 13.5px;
-  line-height: 1.62;
-  max-height: 96px;
-}
-#${ROOT_ID}.is-mobile-native-landscape .dl-gal-inputbar {
-  width: min(92vw, 760px);
-  padding: 5px 8px;
-  border-radius: 12px;
-}
-#${ROOT_ID}.is-mobile-native-landscape .dl-gal-inputbar textarea {
-  font-size: 15px !important;
-  min-height: 22px;
-}
-#${ROOT_ID}.is-mobile-native-landscape .dl-gal-choices {
-  width: min(92vw, 760px);
-  gap: 6px;
-}
-#${ROOT_ID}.is-mobile-native-landscape .dl-gal-choice-btn {
-  padding: 6px 12px;
-  font-size: 12.5px;
+#${ROOT_ID}.is-mobile-native-landscape .dl-gal-text { line-height:1.5; }
+#${ROOT_ID}.is-mobile-native-landscape .dl-gal-inputbar { padding:3px 6px; border-radius:11px; }
+#${ROOT_ID}:is(.is-mobile-portrait,.is-mobile-native-landscape) .dl-gal-drawer {
+  inset:calc(var(--bar) + 6px) calc(var(--gr) + 8px) calc(var(--gb) + 7px) calc(var(--gl) + 8px);
+  width:auto; max-width:none; border-radius:14px;
 }
 #${ROOT_ID}.is-mobile-native-landscape .dl-gal-drawer {
-  top: 44px;
-  right: 10px;
-  left: auto;
-  width: min(420px, 64vw);
-  bottom: 10px;
+  left:auto; width:min(420px,calc(var(--gw) - var(--gl) - var(--gr) - 16px),max(320px,calc(var(--gw) * .55)));
 }
-#${ROOT_ID}.is-mobile-native-landscape .dl-gal-opening-layer {
-  inset: 42px 0 0 0;
-}
-@media (max-height: 500px) and (orientation: landscape) {
-  #${ROOT_ID} .dl-gal-topbar { padding: 6px 12px 4px; }
-  #${ROOT_ID} .dl-gal-dialog { min-height: 86px; padding: 9px 14px 10px; }
-  #${ROOT_ID} .dl-gal-text { font-size: 13.5px; line-height: 1.62; max-height: 96px; }
+#${ROOT_ID}:is(.is-mobile-portrait,.is-mobile-native-landscape) .dl-gal-drawer-head { padding:4px 10px; font-size:13px; }
+#${ROOT_ID}:is(.is-mobile-portrait,.is-mobile-native-landscape) .dl-gal-drawer-body { padding:8px; min-height:0; font-size:13px; scrollbar-gutter:auto; overflow-anchor:none; }
+#${ROOT_ID}:is(.is-mobile-portrait,.is-mobile-native-landscape) .dl-gal-s-tabs { gap:2px; padding:3px; margin-bottom:7px; }
+#${ROOT_ID}:is(.is-mobile-portrait,.is-mobile-native-landscape) .dl-gal-s-tab { font-size:12px; min-height:36px; padding:4px 1px; }
+#${ROOT_ID}:is(.is-mobile-portrait,.is-mobile-native-landscape) .dl-gal-s-section { padding:8px; margin-bottom:7px; }
+#${ROOT_ID}:is(.is-mobile-portrait,.is-mobile-native-landscape) .dl-gal-s-row { font-size:12px; }
+#${ROOT_ID}:is(.is-mobile-portrait,.is-mobile-native-landscape) .dl-gal-opening-layer { inset:calc(var(--bar) + 4px) var(--gr) var(--gb) var(--gl); }
+#${ROOT_ID}:is(.is-mobile-portrait,.is-mobile-native-landscape) .dl-gal-tip-pop { max-width:calc(var(--gw) - var(--gr) - var(--gl) - 20px); }
+#${ROOT_ID}:is(.is-mobile-portrait,.is-mobile-native-landscape).is-gal-compact .dl-gal-footer { display:none; }
+#${ROOT_ID}:is(.is-mobile-portrait,.is-mobile-native-landscape).is-gal-compact .dl-gal-dialog { padding:4px 9px; min-height:0; max-height:calc(var(--gh) * .4); }
+#${ROOT_ID}:is(.is-mobile-portrait,.is-mobile-native-landscape).is-gal-compact:has(.dl-gal-inputbar:focus-within) :is(.dl-gal-topbar,.dl-gal-choices) { display:none; }
+#${ROOT_ID}:is(.is-mobile-portrait,.is-mobile-native-landscape).is-gal-compact .dl-gal-drawer { top:calc(var(--gt) + 4px); }
+@supports (-webkit-touch-callout:none) {
+  #${ROOT_ID}:is(.is-mobile-portrait,.is-mobile-native-landscape) :is(.dl-gal-inputbar textarea,.dl-gal-drawer input,.dl-gal-drawer select) { font-size:16px !important; }
 }
 @media (prefers-reduced-motion: reduce) {
   #${ROOT_ID} .dl-gal-actor,
@@ -3685,6 +3621,12 @@ html[data-gal-theme="dark"] textarea::placeholder {
                   <button type="button" class="dl-gal-icon-btn" data-gal-wardrobe title="角色衣橱 / 换装" aria-label="角色衣橱">${ICONS.wardrobe}</button>
                   <span class="dl-gal-tools-sep" aria-hidden="true"></span>
                   <button type="button" class="dl-gal-icon-btn" data-gal-settings title="设置、主角立绘与更新" aria-label="设置与主角立绘">${ICONS.settings}</button>
+                  <button type="button" class="dl-gal-icon-btn" data-gal-fullscreen hidden title="进入全屏" aria-label="进入全屏" aria-pressed="false">
+                    <svg viewBox="0 0 24 24" aria-hidden="true">
+                      <path class="gal-expand" d="M9 4H4v5m11-5h5v5M4 15v5h5m11-5v5h-5"/>
+                      <path class="gal-fold" d="M4 9h5V4m6 0v5h5M9 20v-5H4m16 0h-5v5"/>
+                    </svg>
+                  </button>
                   <button type="button" class="dl-gal-icon-btn" data-gal-opening title="开局设置" aria-label="开局设置">${ICONS.opening}</button>
                   <button type="button" class="dl-gal-icon-btn" data-gal-theme title="切换亮/暗毛玻璃" aria-label="切换亮暗主题">${ICONS.sun}</button>
                   <button type="button" class="dl-gal-icon-btn" data-gal-hide-ui title="隐藏界面 (H)" aria-label="隐藏界面">${ICONS.eyeOff}</button>
@@ -6201,6 +6143,18 @@ html[data-gal-theme="dark"] textarea::placeholder {
             drawerBodyEl.innerHTML = `
               ${tabsHtml}
               <div class="dl-gal-s-section">
+                <div class="dl-gal-screen-title">
+                  <div class="dl-gal-s-title">手机屏幕方向</div>
+                  <button type="button" class="dl-gal-s-btn" data-gal-fullscreen data-s-screen hidden>进入全屏</button>
+                </div>
+                <div class="dl-gal-s-tabs dl-gal-direction" role="group" aria-label="手机屏幕方向">
+                  <button type="button" class="dl-gal-s-tab" data-gal-direction="auto">跟随设备</button>
+                  <button type="button" class="dl-gal-s-tab" data-gal-direction="landscape">固定横屏</button>
+                  <button type="button" class="dl-gal-s-tab" data-gal-direction="portrait">固定竖屏</button>
+                </div>
+                <div class="dl-gal-s-meta" role="status" data-gal-screen-note></div>
+              </div>
+              <div class="dl-gal-s-section">
                 <div class="dl-gal-s-title">版本与 GitHub 一键更新</div>
                 ${updateLine}
                 ${statusMessage ? `<div class="dl-gal-s-meta" style="margin-top:4px">${escapeHtml(statusMessage)}</div>` : ''}
@@ -6243,6 +6197,7 @@ html[data-gal-theme="dark"] textarea::placeholder {
                 </div>
               </div>
             `;
+            viewport.controls();
         }
 
         function toggleDrawer(kind) {
@@ -6763,32 +6718,7 @@ html[data-gal-theme="dark"] textarea::placeholder {
             } catch {}
         }
 
-        function syncMobileLandscape(active) {
-            try {
-                const hw = getHostWin() || root;
-                const vv = hw?.visualViewport;
-                const vw = Number(vv?.width || hw?.innerWidth || 0);
-                const vh = Number(vv?.height || hw?.innerHeight || 0);
-                const hasTouch = Boolean(
-                    (hw && 'ontouchstart' in hw)
-                    || Number(hw?.navigator?.maxTouchPoints || 0) > 0
-                    || /Android|iPhone|iPad|iPod|Mobile|HarmonyOS/i.test(String(hw?.navigator?.userAgent || ''))
-                );
-                const minSide = Math.min(vw || 9999, vh || 9999);
-                const maxSide = Math.max(vw || 0, vh || 0);
-                const isMobileDevice = Boolean(active && minSide > 0 && ((hasTouch && minSide <= 820) || (minSide <= 540 && maxSide <= 1024)));
-                const isPortrait = Boolean(isMobileDevice && vh >= vw);
-                const isNativeMobileLandscape = Boolean(isMobileDevice && vw > vh);
-                stageEl.classList.remove('is-mobile-landscape');
-                stageEl.classList.toggle('is-mobile-portrait', isPortrait);
-                stageEl.classList.toggle('is-mobile-native-landscape', isNativeMobileLandscape);
-                if (active && isMobileDevice && vh > 0) {
-                    stageEl.style.setProperty('--gal-mobile-vh', `${Math.round(vh)}px`);
-                } else {
-                    stageEl.style.removeProperty('--gal-mobile-vh');
-                }
-            } catch {}
-        }
+        const viewport = stageViewport(hostWin, stageEl, getHostStorage(), options.onOrientationChange);
 
         function open() {
             return options.withSceneRead ? options.withSceneRead(openStage) : openStage();
@@ -6799,11 +6729,11 @@ html[data-gal-theme="dark"] textarea::placeholder {
             // Reading viewport/stop-button geometry after unhiding the whole stage
             // forces a synchronous reflow. refresh() applies the theme before paint.
             const hostBusy = isHostGeneratingNow();
-            syncMobileLandscape(true);
             isOpen = true;
             stageEl.classList.add('is-open');
             toggleBtn.classList.add('is-hidden');
             syncBodyActiveClass(true);
+            viewport.open();
             // 重进 Gal 时同步酒馆最新输入框草稿与实时生成状态，绝不重置当前阅读进度
             try {
                 const hostTa = getHostDoc()?.getElementById?.('send_textarea');
@@ -6839,7 +6769,7 @@ html[data-gal-theme="dark"] textarea::placeholder {
             stageEl.classList.remove('is-open');
             toggleBtn.classList.remove('is-hidden');
             syncBodyActiveClass(false);
-            syncMobileLandscape(false);
+            viewport.close();
             try { getHostStorage()?.setItem?.(MODE_STORAGE_KEY, '0'); } catch {}
         }
 
@@ -7306,9 +7236,7 @@ html[data-gal-theme="dark"] textarea::placeholder {
             tipPopEl.textContent = tip;
             tipPopEl.style.display = 'block';
             const rect = target.getBoundingClientRect();
-            const vw = getHostWin()?.innerWidth || window.innerWidth || 360;
-            const left = Math.min(vw - 296, Math.max(12, rect.left));
-            const top = Math.max(12, rect.top - tipPopEl.offsetHeight - 8);
+            const [left,top] = viewport.tipPosition(rect,tipPopEl);
             tipPopEl.style.left = `${left}px`;
             tipPopEl.style.top = `${top}px`;
         };
@@ -7730,9 +7658,6 @@ html[data-gal-theme="dark"] textarea::placeholder {
                 onGenderbendChange();
             }
         };
-        const onViewportResize = () => {
-            if (isOpen) syncMobileLandscape(true);
-        };
         const onGenderbendChange = () => {
             sceneOutfitMap.clear();
             const liveState = getState(api);
@@ -7754,9 +7679,6 @@ html[data-gal-theme="dark"] textarea::placeholder {
             if (activeDrawer !== 'user-sprite') toggleDrawer('user-sprite');
         };
         getHostWin()?.addEventListener?.('storage', onStorage);
-        getHostWin()?.addEventListener?.('resize', onViewportResize);
-        getHostWin()?.addEventListener?.('orientationchange', onViewportResize);
-        getHostWin()?.visualViewport?.addEventListener?.('resize', onViewportResize);
         getHostWin()?.addEventListener?.('douluo:genderbend-change', onGenderbendChange);
         getHostWin()?.addEventListener?.('douluo:open-user-sprite', onOpenUserSpriteEvent);
         root?.addEventListener?.('douluo:genderbend-change', onGenderbendChange);
@@ -7776,6 +7698,8 @@ html[data-gal-theme="dark"] textarea::placeholder {
         const instanceApi = {
             open,
             close,
+            getOrientation: viewport.preference,
+            setOrientation: viewport.select,
             toggle,
             refresh,
             loadMessage,
@@ -7862,14 +7786,11 @@ html[data-gal-theme="dark"] textarea::placeholder {
                 getHostDoc().removeEventListener('touchcancel', onHostHudPointerEnd, true);
                 getHostWin()?.removeEventListener?.('message', onWindowMessage);
                 getHostWin()?.removeEventListener?.('storage', onStorage);
-                getHostWin()?.removeEventListener?.('resize', onViewportResize);
-                getHostWin()?.removeEventListener?.('orientationchange', onViewportResize);
-                getHostWin()?.visualViewport?.removeEventListener?.('resize', onViewportResize);
                 getHostWin()?.removeEventListener?.('douluo:genderbend-change', onGenderbendChange);
                 getHostWin()?.removeEventListener?.('douluo:open-user-sprite', onOpenUserSpriteEvent);
                 root?.removeEventListener?.('douluo:genderbend-change', onGenderbendChange);
                 root?.removeEventListener?.('douluo:open-user-sprite', onOpenUserSpriteEvent);
-                syncMobileLandscape(false);
+                viewport.close();
                 syncBodyActiveClass(false);
                 stageEl.remove();
                 toggleBtn.remove();

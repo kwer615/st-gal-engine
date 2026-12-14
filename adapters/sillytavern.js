@@ -567,6 +567,10 @@ export async function mountSillyTavernExtension({ baseUrl } = {}) {
         isHostGenerating: () => readHostUiGenerating(),
         withSceneRead,
         beforeOpen: () => prepareStage(),
+        onOrientationChange(mode) {
+            const select = panelRoot?.querySelector('[data-dge-direction]');
+            if (select) select.value = mode;
+        },
     });
 
     if (!settings.enabled) {
@@ -946,6 +950,13 @@ export async function mountSillyTavernExtension({ baseUrl } = {}) {
                             <span>自动注入导演指令提示词</span>
                         </label>
                     </div>
+                    <label class="dge-st-row dge-screen-mode">手机屏幕方向
+                        <select data-dge-direction aria-label="Gal 手机屏幕方向">
+                            <option value="auto">跟随设备</option>
+                            <option value="landscape">固定横屏</option>
+                            <option value="portrait">固定竖屏</option>
+                        </select>
+                    </label>
                     <div class="dge-st-actions">
                         <button type="button" class="menu_button dge-st-btn" data-dge-st-open>打开 Gal 舞台</button>
                         <button type="button" class="menu_button dge-st-btn" data-dge-st-check>检测扩展更新</button>
@@ -964,6 +975,11 @@ export async function mountSillyTavernExtension({ baseUrl } = {}) {
         panelRoot.querySelector('[data-dge-st-prompt]')?.addEventListener('change', (e) => {
             settingsBridge.updateSettings({ injectDirectorPrompt: Boolean(e.target.checked) });
         });
+        const direction = panelRoot.querySelector('[data-dge-direction]');
+        if (direction) {
+            direction.value = stageInst?.getOrientation?.() || 'auto';
+            direction.addEventListener('change', () => stageInst?.setOrientation?.(direction.value));
+        }
         panelRoot.querySelector('[data-dge-st-open]')?.addEventListener('click', () => {
             stageInst?.open?.();
         });

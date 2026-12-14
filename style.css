@@ -31,6 +31,17 @@
     margin: 6px 0;
 }
 
+.dge-st-card .dge-screen-mode {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+.dge-st-card .dge-screen-mode select {
+    width: auto;
+    min-height: 34px;
+    margin: 0;
+}
 .dge-st-actions {
     display: flex;
     flex-wrap: wrap;
