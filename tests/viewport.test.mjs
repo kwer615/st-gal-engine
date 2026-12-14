@@ -48,6 +48,22 @@ function phone({width=844,height=390,allow=true,deny=false,webkit=false,mode='au
     return {stage,ui,activation,turn,doc,stats,css,classes,tick,mode:()=>mode};
 }
 
+test('repeated viewport events with the same geometry cause no UI writes', () => {
+    const {stage, ui, turn} = phone({width:390, height:844});
+    ui.open();
+    let writes = 0;
+    stage.style.setProperty = () => writes++;
+    stage.classList.toggle = () => writes++;
+    for (let i = 0; i < 20; i++) turn(390,844);
+    assert.equal(writes, 0);
+    turn(844,390);
+    assert.ok(writes > 0);
+    writes = 0;
+    turn(844,390);
+    assert.equal(writes, 0);
+    ui.close();
+});
+
 test('phone geometry fits both rotations and retains desktop aspect',()=>{
     for(const [w,h] of [[320,568],[390,844],[844,390],[568,320]]){
         for(const mode of ['portrait','landscape','auto']){

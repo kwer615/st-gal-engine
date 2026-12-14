@@ -11,6 +11,8 @@ import { stripDirectorTags, stripNonProseBlocks, isCodeOrCssNoise, parseDirector
 import { bindSearch, wardrobeNames, spriteEditorHtml, bindSpriteEditor } from './drawers.js';
 import { normalizeTime } from './matcher.js';
 import { stageViewport } from './viewport.js';
+import { mobileLayout } from './mobile-layout.js';
+import { mountStageControls, createDrawerList, placeActor } from './stage-ui.js';
 
 const root = typeof window !== 'undefined' ? window : globalThis;
 let _injectedAssetsBridge = null;
@@ -1320,7 +1322,7 @@ export function createGalStageEngine() {
 #${TOGGLE_BTN_ID}:hover { transform: translateY(-1px); }
 #${TOGGLE_BTN_ID}.is-dragging { cursor: grabbing !important; transition: none !important; transform: scale(1.03); opacity: 0.94; }
 #${TOGGLE_BTN_ID}.is-hidden { display: none !important; }
-#${ROOT_ID} .dl-gal-actor.is-mirrored img { transform: scaleX(-1); }
+#${ROOT_ID} .dl-gal-actor.is-mirrored img { transform: translateX(-50%) scaleX(-1); }
 #${ROOT_ID} .dl-gal-icon-btn { position: relative; }
 #${ROOT_ID} .dl-gal-icon-btn.has-update::after {
   content: '';
@@ -2578,147 +2580,7 @@ body.dl-gal-ui-hidden #douluo-floating-hud-root .dl-mascot-wrap {
   #${ROOT_ID} .dl-gal-drawer { top: 54px; right: 8px; left: 8px; width: auto; bottom: 10px; }
 }
 
-/* Only the stage changes direction. Background layers remain full bleed. */
-body.dl-gal-stage-active :is(#top-bar,#top-settings-holder,#form_sheld,#send_form) {
-  visibility: hidden !important;
-  pointer-events: none !important;
-}
-#${ROOT_ID} .dl-gal-direction { margin: 8px 0; gap: 3px; }
-#${ROOT_ID} .dl-gal-direction button { min-width:0; min-height:38px; padding:5px 1px; font-size:12px; }
-#${ROOT_ID} .dl-gal-direction button[aria-pressed=true] {
-  color:var(--gal-ink);
-  background:color-mix(in srgb,var(--gal-accent) 22%,var(--gal-chip-bg));
-  border-color:color-mix(in srgb,var(--gal-accent) 55%,transparent);
-}
-#${ROOT_ID} .dl-gal-screen-title { display:flex; justify-content:space-between; gap:6px; align-items:center; }
-#${ROOT_ID} [data-gal-fullscreen][hidden] { display:none !important; }
-#${ROOT_ID} [data-s-screen] { min-height:32px; padding:4px 10px; }
-#${ROOT_ID} [data-gal-screen-note] { line-height:1.5; }
-#${ROOT_ID} [data-gal-fullscreen] svg { fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; }
-#${ROOT_ID} [data-gal-fullscreen][aria-pressed=true] .gal-expand,
-#${ROOT_ID} [data-gal-fullscreen][aria-pressed=false] .gal-fold { display:none; }
-
-#${ROOT_ID}.is-mobile-portrait,
-#${ROOT_ID}.is-mobile-native-landscape {
-  --edge-t: env(safe-area-inset-top,0px);
-  --edge-r: env(safe-area-inset-right,0px);
-  --edge-b: env(safe-area-inset-bottom,0px);
-  --edge-l: env(safe-area-inset-left,0px);
-  --gt:var(--edge-t); --gr:var(--edge-r); --gb:var(--edge-b); --gl:var(--edge-l);
-  --gw:var(--gal-view-w); --gh:var(--gal-view-h);
-  --bar:calc(50px + var(--gt));
-  --read-size:clamp(13px,calc(var(--gw) * .037),15px);
-  --ctrl:clamp(34px,calc(var(--gw) * .096),40px);
-  position:fixed !important;
-  inset:var(--gal-view-y) auto auto var(--gal-view-x) !important;
-  width:var(--gw) !important; height:var(--gh) !important;
-  max-width:none !important; max-height:none !important;
-  margin:0 !important; padding:0 !important; border:0 !important;
-  z-index:2147483000 !important;
-  overflow:hidden !important; border-radius:0 !important;
-  transform-origin:0 0; transform:none;
-  overscroll-behavior:contain;
-  -webkit-text-size-adjust:100%; text-size-adjust:100%;
-}
-#${ROOT_ID}.is-mobile-native-landscape {
-  --bar:calc(46px + var(--gt));
-  --read-size:clamp(12.5px,calc(10px + var(--gh) * .009),14px);
-  --ctrl:clamp(33px,calc(var(--gh) * .094),38px);
-}
-#${ROOT_ID}[data-gal-rotation="90"] {
-  transform:translateX(var(--gh)) rotate(90deg) !important;
-  --gt:var(--edge-r); --gr:var(--edge-b); --gb:var(--edge-l); --gl:var(--edge-t);
-}
-#${ROOT_ID}[data-gal-rotation="-90"] {
-  transform:translateY(var(--gw)) rotate(-90deg) !important;
-  --gt:var(--edge-l); --gr:var(--edge-t); --gb:var(--edge-r); --gl:var(--edge-b);
-}
-#${ROOT_ID}:is(.is-mobile-portrait,.is-mobile-native-landscape) :is(.dl-gal-topbar,.dl-gal-bottom,.dl-gal-choices,.dl-gal-dialog,.dl-gal-inputbar,.dl-gal-tools,.dl-gal-icon-btn,.dl-gal-drawer,.dl-gal-scene-pill) {
-  box-sizing:border-box; min-width:0;
-}
-#${ROOT_ID}:is(.is-mobile-portrait,.is-mobile-native-landscape) .dl-gal-topbar {
-  flex:0 0 auto; gap:5px;
-  padding:calc(var(--gt) + 5px) calc(var(--gr) + 8px) 3px calc(var(--gl) + 8px);
-}
-#${ROOT_ID}:is(.is-mobile-portrait,.is-mobile-native-landscape) .dl-gal-scene-pill { max-width:34%; padding:5px 8px; font-size:11px; gap:5px; }
-#${ROOT_ID}:is(.is-mobile-portrait,.is-mobile-native-landscape) .dl-gal-scene-pill [data-gal-scene-text] { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-#${ROOT_ID}:is(.is-mobile-portrait,.is-mobile-native-landscape) .dl-gal-tools {
-  flex:0 1 auto; max-width:68%; gap:1px; padding:2px; border-radius:12px;
-  overflow-x:auto; scrollbar-width:none; overscroll-behavior-x:contain; touch-action:pan-x;
-}
-#${ROOT_ID}:is(.is-mobile-portrait,.is-mobile-native-landscape) .dl-gal-tools::-webkit-scrollbar { display:none; }
-#${ROOT_ID}:is(.is-mobile-portrait,.is-mobile-native-landscape) .dl-gal-icon-btn { height:var(--ctrl); width:var(--ctrl); flex:none; padding:0; }
-#${ROOT_ID}:is(.is-mobile-portrait,.is-mobile-native-landscape) .dl-gal-icon-btn svg { width:16px; height:16px; }
-#${ROOT_ID}:is(.is-mobile-portrait,.is-mobile-native-landscape) [data-gal-exit] { order:-4; }
-#${ROOT_ID}:is(.is-mobile-portrait,.is-mobile-native-landscape) [data-gal-settings] { order:-3; }
-#${ROOT_ID}:is(.is-mobile-portrait,.is-mobile-native-landscape) .dl-gal-tools [data-gal-fullscreen] { order:-2; }
-#${ROOT_ID}:is(.is-mobile-portrait,.is-mobile-native-landscape) .dl-gal-bottom {
-  gap:5px; min-height:0;
-  padding:0 calc(var(--gr) + 8px) calc(var(--gb) + 7px) calc(var(--gl) + 8px);
-}
-#${ROOT_ID}:is(.is-mobile-portrait,.is-mobile-native-landscape) :is(.dl-gal-dialog,.dl-gal-inputbar,.dl-gal-choices) {
-  width:100%; max-width:760px; min-width:0;
-}
-#${ROOT_ID}:is(.is-mobile-portrait,.is-mobile-native-landscape) .dl-gal-dialog {
-  min-height:min(106px,calc(var(--gh) * .20)); max-height:calc(var(--gh) * .32);
-  padding:10px 12px; gap:4px; border-radius:15px;
-}
-#${ROOT_ID}:is(.is-mobile-portrait,.is-mobile-native-landscape) .dl-gal-dialog-head { margin:0; gap:6px; min-height:0; }
-#${ROOT_ID}:is(.is-mobile-portrait,.is-mobile-native-landscape) .dl-gal-speaker { font-size:calc((var(--read-size) + 1px) * var(--gal-font-scale)); overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
-#${ROOT_ID}:is(.is-mobile-portrait,.is-mobile-native-landscape) .dl-gal-text {
-  font-size:max(12px,calc(var(--read-size) * var(--gal-font-scale))); line-height:1.63;
-  max-height:none; min-height:0; overflow:auto; overscroll-behavior:contain;
-}
-#${ROOT_ID}:is(.is-mobile-portrait,.is-mobile-native-landscape) .dl-gal-footer { font-size:10px; margin:0; line-height:1.25; }
-#${ROOT_ID}:is(.is-mobile-portrait,.is-mobile-native-landscape) .dl-gal-choices { gap:5px; max-height:clamp(36px,calc(var(--gh) * .25),154px); overflow:auto; overscroll-behavior:contain; }
-#${ROOT_ID}:is(.is-mobile-portrait,.is-mobile-native-landscape) .dl-gal-choice-card { max-width:100%; min-width:0; flex-shrink:0; border-radius:16px; }
-#${ROOT_ID}:is(.is-mobile-portrait,.is-mobile-native-landscape) .dl-gal-choice-btn { font-size:calc(12.5px * var(--gal-font-scale)); padding:6px 10px; min-height:34px; min-width:0; white-space:normal; overflow-wrap:anywhere; }
-#${ROOT_ID}:is(.is-mobile-portrait,.is-mobile-native-landscape) .dl-gal-choice-send { min-width:36px; flex:none; padding:0 8px; }
-#${ROOT_ID}:is(.is-mobile-portrait,.is-mobile-native-landscape) .dl-gal-inputbar { flex:none; padding:4px 7px; gap:5px; border-radius:13px; }
-#${ROOT_ID}:is(.is-mobile-portrait,.is-mobile-native-landscape) .dl-gal-inputbar textarea {
-  font-size:14px !important; line-height:1.4; padding:3px 4px !important; min-height:24px;
-  max-height:clamp(36px,calc(var(--gh) * .16),90px); box-sizing:border-box;
-}
-#${ROOT_ID}:is(.is-mobile-portrait,.is-mobile-native-landscape) :is(.dl-gal-send-btn,.dl-gal-reroll-btn) { width:var(--ctrl); height:var(--ctrl); min-width:0; padding:0; flex:none; }
-#${ROOT_ID}:is(.is-mobile-portrait,.is-mobile-native-landscape) .dl-gal-actors { inset:var(--gt) var(--gr) 0 var(--gl); }
-#${ROOT_ID}.is-mobile-portrait .dl-gal-actors { top:var(--bar); bottom:calc(var(--gh) * .16); }
-#${ROOT_ID}.is-mobile-portrait .dl-gal-actor {
-  height:min(calc(var(--gh) * .64),520px) !important; max-height:100%;
-  width:min(90%,440px); max-width:90%; bottom:0 !important;
-}
-#${ROOT_ID}.is-mobile-portrait .dl-gal-actor.is-half-body { height:min(calc(var(--gh) * .58),460px) !important; }
-#${ROOT_ID}.is-mobile-native-landscape .dl-gal-actor {
-  height:86% !important; max-height:88%; width:44%; max-width:44%; bottom:0 !important;
-}
-#${ROOT_ID}.is-mobile-native-landscape .dl-gal-actor.is-half-body { height:78% !important; bottom:4% !important; }
-#${ROOT_ID}.is-mobile-native-landscape .dl-gal-bottom { gap:4px; padding-bottom:calc(var(--gb) + 5px); }
-#${ROOT_ID}.is-mobile-native-landscape .dl-gal-dialog {
-  padding:7px 12px; gap:3px; border-radius:12px; min-height:min(86px,calc(var(--gh) * .24)); max-height:calc(var(--gh) * .35);
-}
-#${ROOT_ID}.is-mobile-native-landscape .dl-gal-text { line-height:1.5; }
-#${ROOT_ID}.is-mobile-native-landscape .dl-gal-inputbar { padding:3px 6px; border-radius:11px; }
-#${ROOT_ID}:is(.is-mobile-portrait,.is-mobile-native-landscape) .dl-gal-drawer {
-  inset:calc(var(--bar) + 6px) calc(var(--gr) + 8px) calc(var(--gb) + 7px) calc(var(--gl) + 8px);
-  width:auto; max-width:none; border-radius:14px;
-}
-#${ROOT_ID}.is-mobile-native-landscape .dl-gal-drawer {
-  left:auto; width:min(420px,calc(var(--gw) - var(--gl) - var(--gr) - 16px),max(320px,calc(var(--gw) * .55)));
-}
-#${ROOT_ID}:is(.is-mobile-portrait,.is-mobile-native-landscape) .dl-gal-drawer-head { padding:4px 10px; font-size:13px; }
-#${ROOT_ID}:is(.is-mobile-portrait,.is-mobile-native-landscape) .dl-gal-drawer-body { padding:8px; min-height:0; font-size:13px; scrollbar-gutter:auto; overflow-anchor:none; }
-#${ROOT_ID}:is(.is-mobile-portrait,.is-mobile-native-landscape) .dl-gal-s-tabs { gap:2px; padding:3px; margin-bottom:7px; }
-#${ROOT_ID}:is(.is-mobile-portrait,.is-mobile-native-landscape) .dl-gal-s-tab { font-size:12px; min-height:36px; padding:4px 1px; }
-#${ROOT_ID}:is(.is-mobile-portrait,.is-mobile-native-landscape) .dl-gal-s-section { padding:8px; margin-bottom:7px; }
-#${ROOT_ID}:is(.is-mobile-portrait,.is-mobile-native-landscape) .dl-gal-s-row { font-size:12px; }
-#${ROOT_ID}:is(.is-mobile-portrait,.is-mobile-native-landscape) .dl-gal-opening-layer { inset:calc(var(--bar) + 4px) var(--gr) var(--gb) var(--gl); }
-#${ROOT_ID}:is(.is-mobile-portrait,.is-mobile-native-landscape) .dl-gal-tip-pop { max-width:calc(var(--gw) - var(--gr) - var(--gl) - 20px); }
-#${ROOT_ID}:is(.is-mobile-portrait,.is-mobile-native-landscape).is-gal-compact .dl-gal-footer { display:none; }
-#${ROOT_ID}:is(.is-mobile-portrait,.is-mobile-native-landscape).is-gal-compact .dl-gal-dialog { padding:4px 9px; min-height:0; max-height:calc(var(--gh) * .4); }
-#${ROOT_ID}:is(.is-mobile-portrait,.is-mobile-native-landscape).is-gal-compact:has(.dl-gal-inputbar:focus-within) :is(.dl-gal-topbar,.dl-gal-choices) { display:none; }
-#${ROOT_ID}:is(.is-mobile-portrait,.is-mobile-native-landscape).is-gal-compact .dl-gal-drawer { top:calc(var(--gt) + 4px); }
-@supports (-webkit-touch-callout:none) {
-  #${ROOT_ID}:is(.is-mobile-portrait,.is-mobile-native-landscape) :is(.dl-gal-inputbar textarea,.dl-gal-drawer input,.dl-gal-drawer select) { font-size:16px !important; }
-}
+${mobileLayout(ROOT_ID)}
 @media (prefers-reduced-motion: reduce) {
   #${ROOT_ID} .dl-gal-actor,
   #${ROOT_ID} .dl-gal-bg-layer,
@@ -3631,7 +3493,11 @@ html[data-gal-theme="dark"] textarea::placeholder {
                   <button type="button" class="dl-gal-icon-btn" data-gal-theme title="切换亮/暗毛玻璃" aria-label="切换亮暗主题">${ICONS.sun}</button>
                   <button type="button" class="dl-gal-icon-btn" data-gal-hide-ui title="隐藏界面 (H)" aria-label="隐藏界面">${ICONS.eyeOff}</button>
                   <button type="button" class="dl-gal-icon-btn" data-gal-exit title="退出舞台切回聊天 (Esc)" aria-label="退出舞台">${ICONS.exit}</button>
+                  <button type="button" class="dl-gal-icon-btn" data-gal-more aria-expanded="false" aria-controls="dl-gal-tray" aria-label="更多操作">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h.1M12 12h.1M19 12h.1" stroke-width="3.5"/></svg>
+                  </button>
                 </div>
+                <div class="dl-gal-tray" id="dl-gal-tray" data-gal-tray role="group" aria-label="更多操作" hidden></div>
               </div>
               <div class="dl-gal-actors" data-gal-actors></div>
               <div class="dl-gal-opening-layer" data-gal-opening-layer></div>
@@ -3646,9 +3512,16 @@ html[data-gal-theme="dark"] textarea::placeholder {
                   <div class="dl-gal-footer">
                     <span data-gal-progress>0 / 0</span>
                     <span class="dl-gal-next-dot" data-gal-next-hint>点击继续 ▾</span>
+                    <button type="button" class="dl-gal-icon-btn" data-gal-mobile-stop hidden aria-label="停止生成">${ICONS.stop}</button>
+                    <button type="button" class="dl-gal-icon-btn" data-gal-keyboard title="输入台词" aria-label="展开输入框" aria-controls="dl-gal-compose" aria-expanded="false">
+                      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="3"/><path d="M6 9h.1M10 9h.1M14 9h.1M18 9h.1M6 12h.1M10 12h.1M14 12h.1M18 12h.1M8 15h8"/></svg>
+                    </button>
                   </div>
                 </div>
-                <form class="dl-gal-inputbar" data-gal-form>
+                <form class="dl-gal-inputbar" id="dl-gal-compose" data-gal-form>
+                  <button type="button" class="dl-gal-icon-btn" data-gal-fold-input aria-label="收起输入框">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+                  </button>
                   <textarea rows="1" data-gal-input data-douluo-chat-input="true" placeholder="输入你的行动或台词（回车发送，Shift+回车换行，留空回车续写）…" autocomplete="off"></textarea>
                   <button type="button" class="dl-gal-reroll-btn" data-gal-reroll title="重新生成本轮回复 (重Roll)" aria-label="重新生成">${ICONS.reroll}</button>
                   <button type="submit" class="dl-gal-send-btn" data-gal-send title="发送" aria-label="发送">${ICONS.send}</button>
@@ -3695,6 +3568,7 @@ html[data-gal-theme="dark"] textarea::placeholder {
 
         function setUiHidden(hidden) {
             const on = Boolean(hidden);
+            if (on) controls.reset();
             stageEl.classList.toggle('is-ui-hidden', on);
             if (hideUiBtn) {
                 hideUiBtn.classList.toggle('is-active', on);
@@ -3828,6 +3702,21 @@ html[data-gal-theme="dark"] textarea::placeholder {
         let skipMode = false;
         let skipTimer = null;
         let activeDrawer = '';
+        let removeHostDraft;
+        const drawerList = createDrawerList(drawerBodyEl);
+        function closeDrawer() {
+            drawerList.clear();
+            activeDrawer = '';
+            drawerEl.classList.remove('is-open');
+        }
+        const controls = mountStageControls({
+            stage: stageEl, input: inputEl, closeDrawer, fit: autoResizeInput,
+            stop() {
+                if (!isGenerating) return;
+                clearGenStartWatchdog();
+                stopSillyTavernGeneration();
+            },
+        });
         let manualBgSlug = '';
         let lastScene = null;
         let lastMsgFingerprint = '';
@@ -4446,6 +4335,7 @@ html[data-gal-theme="dark"] textarea::placeholder {
 
         function setGenerating(active, statusText) {
             isGenerating = Boolean(active);
+            controls.generating(isGenerating);
             if (!isGenerating) {
                 clearRerollBaseline();
             }
@@ -5320,7 +5210,7 @@ html[data-gal-theme="dark"] textarea::placeholder {
                 }
 
                 const anyFocused = dirResolved.length > 1 && dirResolved.some((it) => it.isFocused);
-                dirResolved.forEach((item) => {
+                dirResolved.forEach((item, seatIndex) => {
                     const slot = item.slot;
                     let rec = actorNodes.get(item.name);
                     if (!rec) {
@@ -5408,10 +5298,7 @@ html[data-gal-theme="dark"] textarea::placeholder {
                         rec.slotIndex = item.castIdx;
                     }
 
-                    rec.el.style.setProperty('--gal-left', `${slot.left}%`);
-                    rec.el.style.setProperty('--gal-scale', String(slot.scale));
-                    rec.el.style.setProperty('--gal-bottom', `${slot.bottomVh}vh`);
-                    rec.el.style.setProperty('--gal-height', slot.heightCss);
+                    placeActor(rec.el, slot, seatIndex, dirResolved.length);
 
                     const shouldDim = anyFocused && !item.isFocused;
                     rec.el.classList.toggle('is-active', Boolean(item.isFocused));
@@ -5591,7 +5478,7 @@ html[data-gal-theme="dark"] textarea::placeholder {
             }
             const finalSlots = computeSlotLayout(totalSeats, slotFramings);
 
-            resolvedList.forEach((item) => {
+            resolvedList.forEach((item, seatIndex) => {
                 const slot = finalSlots[item.castIdx] || finalSlots[0];
                 let rec = actorNodes.get(item.name);
                 if (!rec) {
@@ -5682,10 +5569,7 @@ html[data-gal-theme="dark"] textarea::placeholder {
                     rec.slotIndex = item.castIdx;
                 }
 
-                rec.el.style.setProperty('--gal-left', `${slot.left}%`);
-                rec.el.style.setProperty('--gal-scale', String(slot.scale));
-                rec.el.style.setProperty('--gal-bottom', `${slot.bottomVh}vh`);
-                rec.el.style.setProperty('--gal-height', slot.heightCss);
+                placeActor(rec.el, slot, seatIndex, resolvedList.length);
 
                 const anyFocused = resolvedList.length > 1 && resolvedList.some((it) => it.isFocused);
                 const shouldDim = anyFocused && !item.isFocused;
@@ -5704,10 +5588,10 @@ html[data-gal-theme="dark"] textarea::placeholder {
             if (!beats.length) {
                 dialogHeadEl.classList.add('is-empty');
                 speakerEl.textContent = '';
-                textEl.innerHTML = '<span style="opacity:0.76">暂无可显示的对话内容。你可以在下方直接输入开始演绎，或点击右上角「开局设置 / 场景 / 衣橱」。</span>';
+                textEl.innerHTML = '<span style="opacity:0.76">暂无可显示的对话内容。输入行动开始演绎，或从顶部工具栏选择开局、场景或衣橱。</span>';
                 speakerTagEl.style.display = 'none';
                 textEl.classList.remove('is-psych');
-                textEl.textContent = '等待剧情消息…发送行动或点击右上角指南针打开开局设置。';
+                textEl.textContent = '等待剧情消息…发送行动或从顶部工具栏打开开局设置。';
                 progressEl.textContent = '0 / 0';
                 nextHintEl.textContent = '';
                 clearActors();
@@ -5811,12 +5695,12 @@ html[data-gal-theme="dark"] textarea::placeholder {
 
         function renderLogDrawer() {
             drawerTitleEl.textContent = `剧情回顾 (${beats.length})`;
-            drawerBodyEl.innerHTML = beats.map((b, i) => `
+            drawerList.render(drawerBodyEl, beats, (b, i) => `
               <div class="dl-gal-log-item${i === beatIndex ? ' is-current' : ''}" data-log-idx="${i}">
                 ${b.speaker ? `<span class="dl-gal-log-sp">${escapeHtml(b.speaker)}</span>` : ''}
                 <span>${b.html || escapeHtml(b.text)}</span>
               </div>
-            `).join('') || '<div class="dl-gal-opening-empty">暂无剧情记录</div>';
+            `, '<div class="dl-gal-opening-empty">暂无剧情记录</div>');
         }
 
         function renderBgDrawer(filterText = '') {
@@ -5833,7 +5717,7 @@ html[data-gal-theme="dark"] textarea::placeholder {
                 const words = q.split(/\s+/);
                 const rows = q ? list.filter(it => words.every(w => [it.label,it.timeOfDay,it.desc,it.space].join(' ').toLowerCase().includes(w))) : list;
                 drawerTitleEl.textContent = '切换场景背景 (' + rows.length + ')';
-                target.innerHTML = rows.map(it => `<button type="button" class="dl-gal-bg-item" data-bg-url="${escapeHtml(it.url)}" data-bg-slug="${escapeHtml(it.slug)}" data-bg-label="${escapeHtml(it.label)}">${escapeHtml(it.label)}</button>`).join('') || '<p>没有匹配的场景</p>';
+                drawerList.render(target, rows, it => `<button type="button" class="dl-gal-bg-item" data-bg-url="${escapeHtml(it.url)}" data-bg-slug="${escapeHtml(it.slug)}" data-bg-label="${escapeHtml(it.label)}">${escapeHtml(it.label)}</button>`, '<p>没有匹配的场景</p>');
                 drawerBodyEl.scrollTop = 0;
             });
         }
@@ -6201,6 +6085,9 @@ html[data-gal-theme="dark"] textarea::placeholder {
         }
 
         function toggleDrawer(kind) {
+            controls.reset();
+            drawerList.clear();
+            drawerBodyEl.scrollTop = 0;
             if (kind === 'user-sprite') {
                 if (activeDrawer === 'settings' && settingsTab === 'protagonist') {
                     activeDrawer = '';
@@ -6328,6 +6215,7 @@ html[data-gal-theme="dark"] textarea::placeholder {
         let hasPlayedStoryTurn = false;
 
         function openOpening(manual = false) {
+            controls.reset();
             if (manual) {
                 manualOpeningRequested = true;
                 openingDismissedByUser = false;
@@ -6640,6 +6528,10 @@ html[data-gal-theme="dark"] textarea::placeholder {
                 && prevBeatAtIndex.html === settledBeatObj.html
             );
             if (seamlessSettle) {
+                // Identical dialogue can carry different entrances, outfits or backdrops.
+                // Reconcile the scene without replaying text, effects or the reading cursor.
+                updateBackground(settledBeatObj.scene || parsed.scene || lastScene, state, false, curTargetSnap);
+                renderActorsForBeat(beatIndex, state, curTargetSnap);
                 lastReadBeatSig = computeBeatSig(settledBeatObj);
                 progressEl.textContent = `${beatIndex + 1} / ${beats.length}`;
                 nextHintEl.textContent = beatIndex < beats.length - 1
@@ -6718,7 +6610,7 @@ html[data-gal-theme="dark"] textarea::placeholder {
             } catch {}
         }
 
-        const viewport = stageViewport(hostWin, stageEl, getHostStorage(), options.onOrientationChange);
+        const viewport = stageViewport(hostWin, stageEl, getHostStorage(), options.onOrientationChange, controls.mode);
 
         function open() {
             return options.withSceneRead ? options.withSceneRead(openStage) : openStage();
@@ -6757,6 +6649,8 @@ html[data-gal-theme="dark"] textarea::placeholder {
         }
 
         function close() {
+            controls.reset();
+            closeDrawer();
             if (!typingDone && currentBeatFullHtml) {
                 finishTyping();
             }
@@ -6911,16 +6805,12 @@ html[data-gal-theme="dark"] textarea::placeholder {
         hideUiBtn.addEventListener('click', () => {
             setUiHidden(!stageEl.classList.contains('is-ui-hidden'));
         });
-        stageEl.querySelector('[data-gal-drawer-close]').addEventListener('click', () => {
-            activeDrawer = '';
-            drawerEl.classList.remove('is-open');
-        });
+        stageEl.querySelector('[data-gal-drawer-close]').addEventListener('click', closeDrawer);
         drawerBodyEl.addEventListener('click', (e) => {
             const logItem = e.target.closest?.('[data-log-idx]');
             if (logItem) {
+                closeDrawer();
                 renderBeat(Number(logItem.dataset.logIdx), true);
-                activeDrawer = '';
-                drawerEl.classList.remove('is-open');
                 return;
             }
             const resetBtn = e.target.closest?.('[data-bg-reset]');
@@ -7125,7 +7015,8 @@ html[data-gal-theme="dark"] textarea::placeholder {
             try {
                 const cur = String(inputEl.value || '');
                 inputEl.value = append && cur ? `${cur}${cur.endsWith(' ') || cur.endsWith('\n') ? '' : ' '}${nextStr}` : nextStr;
-                autoResizeInput();
+                if (focus && isOpen && !controls.canMeasure()) controls.reveal();
+                else autoResizeInput();
                 syncHostSendTextarea(inputEl.value, { silent: true });
                 if (focus) {
                     inputEl.focus?.();
@@ -7213,6 +7104,7 @@ html[data-gal-theme="dark"] textarea::placeholder {
             }
             if (isOpeningOpen || activeDrawer) return;
             if (e.target.closest?.('.dl-gal-topbar, .dl-gal-inputbar, .dl-gal-choices, .dl-gal-drawer, .dl-gal-opening-layer, .dl-gal-tip-pop, button, a, input, textarea, select, label, [data-tip]')) return;
+            if (controls.dismiss()) return;
             try {
                 const hw = getHostWin() || root;
                 const sel = hw?.getSelection?.();
@@ -7267,6 +7159,8 @@ html[data-gal-theme="dark"] textarea::placeholder {
         }
         function autoResizeInput() {
             if (!inputEl) return;
+            controls.updateDraft();
+            if (!controls.canMeasure()) return;
             try {
                 inputEl.style.height = 'auto';
                 const sh = Number(inputEl.scrollHeight) || 0;
@@ -7363,13 +7257,6 @@ html[data-gal-theme="dark"] textarea::placeholder {
             }
             const rawVal = String(inputEl?.value ?? '');
             const val = rawVal.trim();
-            isSyncingInput = true;
-            try {
-                inputEl.value = '';
-                autoResizeInput();
-            } finally {
-                isSyncingInput = false;
-            }
             openingDismissedByUser = true;
             hasPlayedStoryTurn = true;
             if (isOpeningOpen) closeOpening(true);
@@ -7391,10 +7278,14 @@ html[data-gal-theme="dark"] textarea::placeholder {
                 } else {
                     dispatched = Boolean(sendUserMessage(val));
                 }
-                inputEl.value = '';
-                autoResizeInput();
+            } catch (err) {
+                console.warn('[Gal] 发送失败，保留草稿', err);
             } finally {
+                inputEl.value = dispatched ? '' : rawVal;
+                if (dispatched) controls.collapse();
                 isSyncingInput = false;
+                if (!dispatched) syncHostSendTextarea(rawVal, { silent: true });
+                autoResizeInput();
             }
 
             if (!dispatched) {
@@ -7429,7 +7320,7 @@ html[data-gal-theme="dark"] textarea::placeholder {
             } catch {
                 isSyncingInput = false;
             }
-            inputEl.addEventListener('input', (ev) => {
+            function mirrorDraft(ev) {
                 autoResizeInput();
                 if (isSyncingInput || ev?.isComposing) return;
                 isSyncingInput = true;
@@ -7442,30 +7333,26 @@ html[data-gal-theme="dark"] textarea::placeholder {
                 finally {
                     isSyncingInput = false;
                 }
-            });
+            }
+            inputEl.addEventListener('input', mirrorDraft);
+            inputEl.addEventListener('compositionend', mirrorDraft);
             try {
                 const hostTa = getHostDoc()?.getElementById?.('send_textarea');
-                if (hostTa && !hostTa.__dlGalInputBound) {
-                    hostTa.__dlGalInputBound = true;
-                    hostTa.addEventListener('input', () => {
-                        if (isSyncingInput) return;
-                        if (inputEl && inputEl.value !== hostTa.value) {
-                            isSyncingInput = true;
-                            try {
-                                inputEl.value = hostTa.value;
-                                autoResizeInput();
-                            } finally {
-                                isSyncingInput = false;
-                            }
-                        }
-                    });
+                if (hostTa) {
+                    const onHostDraft = () => {
+                        if (isSyncingInput || inputEl.value === hostTa.value) return;
+                        inputEl.value = hostTa.value;
+                        autoResizeInput();
+                    };
+                    hostTa.addEventListener('input', onHostDraft);
+                    removeHostDraft = () => hostTa.removeEventListener('input', onHostDraft);
                 }
             } catch {}
             // 彻底阻断输入框内的所有键盘事件冒泡至 SillyTavern 全局快捷键（防止方向键/空格/数字键误触发换页、编辑或快捷回复）
             inputEl.addEventListener('keydown', (ke) => {
                 if (ke.key === 'Escape') {
                     ke.stopPropagation();
-                    inputEl.blur();
+                    if (!controls.collapse()) inputEl.blur();
                     return;
                 }
                 ke.stopPropagation();
@@ -7506,11 +7393,11 @@ html[data-gal-theme="dark"] textarea::placeholder {
                 return;
             }
             if (e.key === 'Escape') {
+                if (controls.dismiss()) { e.preventDefault(); return; }
                 if (skipMode) {
                     stopSkip();
                 } else if (activeDrawer) {
-                    activeDrawer = '';
-                    drawerEl.classList.remove('is-open');
+                    closeDrawer();
                 } else if (isOpeningOpen) {
                     closeOpening(true);
                 } else {
@@ -7775,6 +7662,9 @@ html[data-gal-theme="dark"] textarea::placeholder {
                 clearGenStartWatchdog();
                 try { hostGenObserver?.disconnect?.(); } catch {}
                 hostGenObserver = null;
+                removeHostDraft?.();
+                controls.reset();
+                drawerList.clear();
                 getHostDoc().removeEventListener('keydown', onKeyDown);
                 getHostDoc().removeEventListener('keyup', onKeyUp);
                 getHostDoc().removeEventListener('pointerdown', onHostHudPointerDown, true);

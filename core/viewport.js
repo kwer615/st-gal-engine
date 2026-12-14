@@ -14,7 +14,7 @@ export function layoutFor({width, height, mobile, mode, portrait}) {
     };
 }
 
-export function stageViewport(win, stage, storage, onPreference) {
+export function stageViewport(win, stage, storage, onPreference, onLayout) {
     const doc = stage.ownerDocument || win.document;
     const root = doc.documentElement;
     const orientation = win.screen?.orientation;
@@ -27,6 +27,9 @@ export function stageViewport(win, stage, storage, onPreference) {
     let preference = 'auto';
     try { preference = valid(storage?.getItem(KEY)); } catch {}
     let active = false, frame = 0, previous, base, keyboardBase;
+    const coarse=win.matchMedia?.('(pointer: coarse)');
+    const fine=win.matchMedia?.('(pointer: fine)');
+    const phoneAgent=/Android|iPhone|iPad|iPod|Mobile|HarmonyOS/i.test(win.navigator?.userAgent || '');
     let owned = false, inFlight = false, allowAuto = false, requestedLock = false, failed = false;
     const listen = (el, type, fn, capture=false) => {
         el?.addEventListener?.(type, fn, capture);
@@ -36,12 +39,10 @@ export function stageViewport(win, stage, storage, onPreference) {
         const width = Math.round(vv?.width || win.innerWidth || 0);
         const height = Math.round(vv?.height || win.innerHeight || 0);
         if (!width || !height) return;
-        const touch = win.matchMedia?.('(pointer: coarse)')?.matches
-            || (win.navigator?.maxTouchPoints > 0 && !win.matchMedia?.('(pointer: fine)')?.matches)
-            || /Android|iPhone|iPad|iPod|Mobile|HarmonyOS/i.test(win.navigator?.userAgent || '');
+        const touch = !!(coarse?.matches || (win.navigator?.maxTouchPoints > 0 && !fine?.matches) || phoneAgent);
         const input = stage.contains(doc.activeElement) && doc.activeElement?.matches?.('textarea,input,[contenteditable=true]');
         // Resizing a soft keyboard changes height, sometimes even the CSS orientation.
-        // A real turn changes width or the screen angle as well.
+        // A real turn also changes the available width.
         const anchor = keyboardBase || base;
         const reduced = anchor && Math.abs(anchor.width-width)<35 && height<anchor.height-85;
         if (!reduced) {
@@ -133,23 +134,29 @@ export function stageViewport(win, stage, storage, onPreference) {
         } catch { failed=true; }
         finally { inFlight=false;controls(); }
     }
-    function sync() {
+    function sync(force=false) {
         if (!active) return;
         const data=measure();
         if (!data) return;
         const {mode,rotation,width,height,x,y,keyboard,touch}=data;
         const mobile=mode!=='desktop';
-        if (mode!==previous?.mode) {
+        const changedMode=mode!==previous?.mode;
+        // All three viewport APIs may deliver the same frame on a single turn.
+        if(!force && previous && !changedMode && previous.rotation===rotation &&
+           previous.width===width && previous.height===height && previous.x===x &&
+           previous.y===y && previous.keyboard===keyboard && previous.touch===touch)return;
+        if (changedMode) {
+            onLayout?.(mobile);
+            stage.classList.toggle('is-mobile-portrait',mode==='portrait');
+            stage.classList.toggle('is-mobile-native-landscape',mode==='landscape');
             const tools=stage.querySelector('.dl-gal-tools');
             if(tools)tools.scrollLeft=0;
             allowAuto=mode==='landscape' && touch;
             failed=false;
         }
+        if(previous?.rotation!==rotation)stage.dataset.galRotation=String(rotation);
         previous=data;
-        stage.classList.toggle('is-mobile-portrait',mode==='portrait');
-        stage.classList.toggle('is-mobile-native-landscape',mode==='landscape');
         stage.classList.toggle('is-gal-compact',mobile && (height<260 || (keyboard && height<345)));
-        stage.dataset.galRotation=String(rotation);
         const props={w:width,h:height,x,y};
         for(const [k,v] of Object.entries(props)){
             const key='--gal-view-'+k;
@@ -161,7 +168,7 @@ export function stageViewport(win, stage, storage, onPreference) {
             syncLock();
             if (allowAuto && win.navigator?.userActivation?.isActive) void enter();
         }
-        controls();
+        if(changedMode || force) controls();
     }
     function schedule(){
         if (!active || frame) return;
@@ -180,7 +187,7 @@ export function stageViewport(win, stage, storage, onPreference) {
         const scroller=stage.querySelector('[data-gal-drawer-body]');
         if(scroller)scroller.scrollTop=0;
         if (preference==='landscape') allowAuto=true;
-        sync();
+        sync(true);
         if (allowAuto && previous?.mode==='landscape' && previous.touch) void enter();
     }
     function command(e){
@@ -212,6 +219,7 @@ export function stageViewport(win, stage, storage, onPreference) {
         if(frame)win.cancelAnimationFrame(frame);
         frame=0;
         leave();
+        onLayout?.(false);
         previous=base=keyboardBase=null;
         allowAuto=false;
         stage.classList.remove('is-mobile-portrait','is-mobile-native-landscape','is-gal-compact');
