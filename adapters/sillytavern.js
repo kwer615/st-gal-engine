@@ -686,39 +686,43 @@ export async function mountSillyTavernExtension({ baseUrl } = {}) {
         }
         return withSceneRead(() => replayAndRefresh(resetIndex, loadOpts));
     };
+    let streamingHistory = null;
     const replayAndRefresh = (resetIndex, loadOpts) => {
         const curCtx = getStContext() || ctx;
-        syncProtagonistNames();
-        syncCustomAliasesToMatcher();
+        if (!loadOpts.streaming || !streamingHistory) {
+            syncProtagonistNames();
+            syncCustomAliasesToMatcher();
+        }
         const era = readEffectiveEra(settings, curCtx, readState);
         if (directorState.era !== era) {
             directorState.updateSettings({ era });
         }
 
-        hideCompletedOpeningFloor();
-
         const chatArr = Array.isArray(curCtx.chat) ? curCtx.chat : [];
-        const normalized = chatArr
-            .filter((m) => m && !m.is_system)
-            .map((m) => ({
-                source: m,
-                isUser: Boolean(m.is_user),
-                name: m.name || '',
-                text: String(m.mes || ''),
-            }));
-
         const liveText = typeof loadOpts?.liveStreamText === 'string' ? loadOpts.liveStreamText : '';
-        if (liveText) {
-            const lastItem = normalized[normalized.length - 1];
-            if (lastItem && !lastItem.isUser) {
-                if (liveText.length >= lastItem.text.length) lastItem.text = liveText;
-            } else {
-                normalized.push({ isUser: false, name: curCtx?.name2 || '', text: liveText });
+        // The completed prefix does not change between stream frames. Rebuild after edits or generation end.
+        const reuse = loadOpts.streaming && streamingHistory?.chat === chatArr &&
+            streamingHistory.length === chatArr.length && streamingHistory.tail === chatArr.at(-1);
+        if (!reuse) {
+            hideCompletedOpeningFloor();
+            const rows = chatArr.filter(m=>m && !m.is_system).map(m=>({
+                source:m, isUser:Boolean(m.is_user), name:m.name || '', text:String(m.mes || ''),
+            }));
+            if (loadOpts.streaming && (!rows.length || rows.at(-1).isUser)) {
+                rows.push({isUser:false,name:curCtx?.name2||'',text:''});
             }
+            streamingHistory = {chat:chatArr,length:chatArr.length,tail:chatArr.at(-1),rows};
         }
-
+        const normalized = streamingHistory.rows;
+        if (loadOpts.streaming) {
+            const last=normalized.at(-1);
+            last.text=liveText || String(last.source?.mes || '');
+        }
         directorState.replayTranscript(normalized);
-        cleanVisibleChatTags(Boolean(loadOpts?.streaming));
+        if (!loadOpts.streaming) {
+            streamingHistory=null;
+            cleanVisibleChatTags(false);
+        }
 
         if (stageInst?.isOpen?.()) {
             stageInst.refresh(resetIndex, loadOpts);
@@ -739,8 +743,24 @@ export async function mountSillyTavernExtension({ baseUrl } = {}) {
 
     let streamTimer = null;
     let latestStreamText = '';
+    let finishFrame = null;
+    const dropPendingStream = () => {
+        streamingHistory = null;
+        latestStreamText = '';
+        if (streamTimer !== null) clearTimeout(streamTimer);
+        if (finishFrame !== null) cancelAnimationFrame(finishFrame);
+        streamTimer = finishFrame = null;
+    };
+    const settleLatest = () => {
+        if (finishFrame !== null) return;
+        finishFrame = requestAnimationFrame(() => {
+            finishFrame = null;
+            if (!streamTimer) syncFromChat(false, { streaming: false, forceLatest: true });
+        });
+    };
     const onMessageSent = () => {
         if (!settings.enabled) return;
+        dropPendingStream();
         stageInst?.markUserTurnDispatched?.();
         hideCompletedOpeningFloor();
         requestAnimationFrame(() => {
@@ -763,7 +783,7 @@ export async function mountSillyTavernExtension({ baseUrl } = {}) {
         if (dryRun === true) return;
         if (type === 'quiet' || genOpts?.quiet_prompt) return;
 
-        latestStreamText = '';
+        dropPendingStream();
         const curCtx = getStContext() || ctx;
         const chatArr = Array.isArray(curCtx?.chat) ? curCtx.chat : [];
         if (chatArr.length >= 2) {
@@ -784,32 +804,23 @@ export async function mountSillyTavernExtension({ baseUrl } = {}) {
         }
     };
     const onGenEnd = () => {
+        dropPendingStream();
         isCurrentlyGenerating = false;
-        latestStreamText = '';
-        if (streamTimer) { clearTimeout(streamTimer); streamTimer = null; }
         stageInst?.setGenerating?.(false);
-        requestAnimationFrame(() => syncFromChat(false, { streaming: false, forceLatest: true }));
+        settleLatest();
     };
     const onStreamToken = (chunkOrText) => {
-        if (!settings.enabled) return;
-        if (readHostUiGenerating()) {
-            isCurrentlyGenerating = true;
-        }
-        if (typeof chunkOrText === 'string' && chunkOrText.length) {
-            latestStreamText = chunkOrText;
-        }
+        if (!settings.enabled || !stageInst?.isOpen?.()) return;
+        if (typeof chunkOrText === 'string' && chunkOrText.length) latestStreamText = chunkOrText;
         if (streamTimer) return;
         streamTimer = setTimeout(() => {
             streamTimer = null;
-            cleanVisibleChatTags(true);
-            if (stageInst?.isOpen?.()) {
-                syncFromChat(false, { streaming: true, liveStreamText: latestStreamText });
-            }
-        }, 180);
+            if (!stageInst?.isOpen?.() || !settings.enabled) return;
+            if (!isCurrentlyGenerating && readHostUiGenerating()) isCurrentlyGenerating = true;
+            syncFromChat(false, { streaming: true, liveStreamText: latestStreamText });
+        }, 64);
     };
-    cleanups.push(() => {
-        if (streamTimer) { clearTimeout(streamTimer); streamTimer = null; }
-    });
+    cleanups.push(dropPendingStream);
 
     // Live observer on SillyTavern's native generating indicators (body[data-generating] & #mes_stop)
     // Guarantees Gal send/stop button mirrors ST's native button 1:1 with zero drift.
@@ -821,7 +832,7 @@ export async function mountSillyTavernExtension({ baseUrl } = {}) {
                 isCurrentlyGenerating = busy;
                 stageInst?.setGenerating?.(busy, busy ? 'AI 正在演绎本幕剧情…' : '');
                 if (!busy) {
-                    requestAnimationFrame(() => syncFromChat(false, { streaming: false, forceLatest: true }));
+                    settleLatest();
                 }
             }
         });
@@ -871,17 +882,22 @@ export async function mountSillyTavernExtension({ baseUrl } = {}) {
         });
     }
 
-    bindStEvent(ev.CHAT_CHANGED, () => requestAnimationFrame(() => {
-        isCurrentlyGenerating = false;
-        stageInst?.resetChatSession?.();
-        syncDirectorPrompt();
-        syncFromChat(false);
-    }));
+    bindStEvent(ev.CHAT_CHANGED, () => {
+        dropPendingStream();
+        requestAnimationFrame(() => {
+            isCurrentlyGenerating = false;
+            stageInst?.resetChatSession?.();
+            syncDirectorPrompt();
+            syncFromChat(false);
+        });
+    });
     bindStEvent(ev.MESSAGE_SENT, onMessageSent);
-    bindStEvent(ev.MESSAGE_RECEIVED, () => requestAnimationFrame(() => syncFromChat(false, { streaming: false, forceLatest: true })));
-    bindStEvent(ev.MESSAGE_EDITED, () => requestAnimationFrame(() => syncFromChat(false, { streaming: false, forceLatest: true })));
-    bindStEvent(ev.MESSAGE_SWIPED, () => requestAnimationFrame(() => syncFromChat(false, { streaming: false, forceLatest: true })));
-    bindStEvent(ev.MESSAGE_DELETED, () => requestAnimationFrame(() => syncFromChat(false, { streaming: false, forceLatest: true })));
+    for (const event of [ev.MESSAGE_RECEIVED, ev.MESSAGE_EDITED, ev.MESSAGE_SWIPED, ev.MESSAGE_DELETED]) {
+        bindStEvent(event, () => {
+            dropPendingStream();
+            settleLatest();
+        });
+    }
     // Presets and extensions can rebuild the injection table without switching chats.
     for (const name of new Set([ev.PRESET_CHANGED, ev.OAI_PRESET_CHANGED_AFTER])) {
         if (name) bindStEvent(name, () => syncDirectorPrompt());

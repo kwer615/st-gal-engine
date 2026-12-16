@@ -3694,6 +3694,7 @@ html[data-gal-theme="dark"] textarea::placeholder {
         let beats = [];
         let choices = [];
         let beatIndex = 0;
+        let streamRun = null;
         let typingRaf = null;
         let typingDone = true;
         let currentBeatFullHtml = '';
@@ -4165,6 +4166,7 @@ html[data-gal-theme="dark"] textarea::placeholder {
         }
 
         function stopTyping() {
+            streamRun = null;
             if (typingRaf) {
                 cancelAnimationFrame(typingRaf);
                 typingRaf = null;
@@ -4458,6 +4460,45 @@ html[data-gal-theme="dark"] textarea::placeholder {
          * DOM 感知打字机：完整保留样式美化生成的 <span class>、<svg>、data-tip 标签结构，逐帧填充文本节点，永不截断 HTML 标签。
          * 流式模式（instant === true）下若 safeHtml 未变则跳过 innerHTML 重写，杜绝重复销毁重建 DOM 节点引起的卡顿。
          */
+        function appendStreamBeat(nextHtml) {
+            if (nextHtml === currentBeatFullHtml) return;
+            // Only append to a verified text prefix. Styled or revised markup keeps the existing HTML renderer.
+            const plain = !/[<&]/.test(nextHtml);
+            const prev = currentBeatFullHtml;
+            const node = textEl.firstChild;
+            if (!plain || !prev || !nextHtml.startsWith(prev) || reduceMotion?.matches ||
+                node?.nodeType !== 3 || node.nextSibling || !nextHtml.startsWith(node.nodeValue)) {
+                typeBeatHtml(nextHtml, true);
+                return;
+            }
+            if (!streamRun || streamRun.node !== node) {
+                stopTyping();
+                streamRun = {node,queue:[],last:0};
+                typingDone = false;
+            }
+            const run = streamRun;
+            const tail = nextHtml.slice(run.queue.length ? prev.length : node.nodeValue.length);
+            const segmenter = typeof Intl.Segmenter === 'function' ? (run.segmenter ||= new Intl.Segmenter()) : null;
+            run.queue.push(...(segmenter ? Array.from(segmenter.segment(tail),x=>x.segment) : Array.from(tail)));
+            currentBeatFullHtml = nextHtml;
+            if (typingRaf) return;
+            function advance(now) {
+                if (streamRun !== run) return;
+                typingRaf = null;
+                const ticks = run.last ? Math.max(1,Math.round((now-run.last)/16)) : 1;
+                run.last=now;
+                const count=Math.max(1,Math.ceil(run.queue.length*ticks/5));
+                node.appendData(run.queue.splice(0,count).join(''));
+                if (run.queue.length) typingRaf=requestAnimationFrame(advance);
+                else {
+                    streamRun=null;
+                    typingDone=true;
+                    syncChoicesVisibility();
+                }
+            }
+            typingRaf=requestAnimationFrame(advance);
+        }
+
         function typeBeatHtml(safeHtml, instant = false) {
             instant = instant || reduceMotion?.matches;
             const nextHtml = safeHtml || '';
@@ -6306,7 +6347,7 @@ html[data-gal-theme="dark"] textarea::placeholder {
             const forceRerender = Boolean(loadOpts && loadOpts.forceRerender);
             const fp = forcedFingerprint || `${String(rawText || '').length}:${String(rawText || '').slice(0, 80)}:${String(rawText || '').slice(-40)}`;
             if (!resetIndex && !forceRerender && fp === lastMsgFingerprint && beats.length > 0 && !(isOpeningOpen && !manualOpeningRequested)) {
-                if (!typingDone && currentBeatFullHtml) finishTyping();
+                if (!isStreaming && !typingDone && currentBeatFullHtml) finishTyping();
                 return;
             }
 
@@ -6400,7 +6441,7 @@ html[data-gal-theme="dark"] textarea::placeholder {
             const turnComplete = !isStreaming || isLikelyCompleteTurnText(rawText);
             if (parsed.beats.length > 0) {
                 hasPlayedStoryTurn = true;
-                if (turnComplete) setGenerating(false);
+                if (!isStreaming && turnComplete) setGenerating(false);
                 if (isOpeningOpen) closeOpening();
             }
 
@@ -6462,8 +6503,7 @@ html[data-gal-theme="dark"] textarea::placeholder {
                             ? '点击继续 ▾'
                             : (isGenerating ? 'AI 生成中…' : '本回合完');
                         syncChoicesVisibility();
-                        saveReadingProgress();
-                        if (beats.length !== prevBeatsLen) {
+                            if (beats.length !== prevBeatsLen) {
                             preloadUpcomingBeats(beatIndex, state);
                         }
                     } else if (sameBeatIdentity && (beatIndex === prevBeatsLen - 1 || prevBeatsLen <= 1 || beatIndex === beats.length - 1)) {
@@ -6471,10 +6511,9 @@ html[data-gal-theme="dark"] textarea::placeholder {
                         nextHintEl.textContent = beatIndex < beats.length - 1
                             ? '点击继续 ▾'
                             : (isGenerating ? 'AI 生成中…' : '本回合完');
-                        typeBeatHtml(nextBeatObj.html || escapeHtml(nextBeatObj.text), true);
+                        appendStreamBeat(nextBeatObj.html || escapeHtml(nextBeatObj.text));
                         lastReadBeatSig = computeBeatSig(nextBeatObj);
-                        saveReadingProgress();
-                        if (beats.length !== prevBeatsLen) {
+                            if (beats.length !== prevBeatsLen) {
                             preloadUpcomingBeats(beatIndex, state);
                         }
                     } else if (beatIndex === prevBeatsLen - 1 || prevBeatsLen <= 1) {
@@ -6485,8 +6524,7 @@ html[data-gal-theme="dark"] textarea::placeholder {
                             ? '点击继续 ▾'
                             : (isGenerating ? 'AI 生成中…' : '本回合完');
                         syncChoicesVisibility();
-                        saveReadingProgress();
-                    }
+                        }
                 }
                 return;
             }
@@ -6559,7 +6597,7 @@ html[data-gal-theme="dark"] textarea::placeholder {
                 const streamFloorIdx = Math.max(chatLen, pendingNewTurnBaselineIndex + 1);
                 if (isBrokenOrEmptyAssistantText(liveText)) {
                     // AI 正在输出 <Thought> 或 <style> 尚未出正文：保持清爽等待状态，绝不回退成上一楼！
-                    if (!beats.length) {
+                    if (!beats.length && speakerTagEl.textContent !== '思考中') {
                         speakerEl.textContent = '命运推演中';
                         speakerTagEl.textContent = '思考中';
                         speakerTagEl.style.display = '';
